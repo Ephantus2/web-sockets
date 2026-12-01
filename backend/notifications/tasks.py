@@ -96,7 +96,7 @@ def create_message_notifications(self, message_id, recipient_ids, outbox_id=None
 @shared_task
 def dispatch_pending_notification_outbox(batch_size=50):
 
-    retry_before = timezone.now() - timedelta(minutes=2)
+    lease_before = timezone.now() - timedelta(minutes=2)
 
     # STEP 1: Move exhausted events into the dead-letter state.
     failed_count = (
@@ -107,8 +107,9 @@ def dispatch_pending_notification_outbox(batch_size=50):
             attempts__gte=10
         )
         .filter(
-            Q(dispatched_at__isnull=True) |
-            Q(dispatched_at__lt=retry_before)
+            Q(claimed_at__isnull=True, dispatched_at__isnull=True) |
+            Q(claimed_at__lt=lease_before) |
+            Q(claimed_at__isnull=True, dispatched_at__lt=lease_before)
         )
         .update(
             failed_at=timezone.now(),
@@ -125,25 +126,29 @@ def dispatch_pending_notification_outbox(batch_size=50):
             failed_count
         )
 
-    # STEP 2: Find eligible pending events.
+    # STEP 2: Find events whose claim has expired or which
+    # have never been dispatched
+
     pending_ids = list(
         NotificationOutbox.objects
         .filter(
             completed_at__isnull=True,
-            failed_at__isnull=True
+            failed_at__isnull=True,
+            attempts_lt=10
         )
         .filter(
-            Q(dispatched_at__isnull=True) |
-            Q(dispatched_at__lt=retry_before)
+            Q(claimed_at__isnull=True, dispatched_at__isnull=True) |
+            Q(claimed_at__lt=lease_before) | 
+            Q(claimed_at__isnull=True, dispatched_at__lt=lease_before)
         )
-        .filter(attempts__lt=10)
         .order_by("created_at")
         .values_list("id", flat=True)[:batch_size]
     )
 
     dispatched_count = 0
 
-    # STEP 3: Dispatch eligible events.
+    # STEP 3: Claim and dispatch eligible events
+
     for outbox_id in pending_ids:
 
         with transaction.atomic():
@@ -158,18 +163,44 @@ def dispatch_pending_notification_outbox(batch_size=50):
                         failed_at__isnull=True
                     )
                 )
-
-                if (
-                    outbox.dispatched_at is not None
-                    and outbox.dispatched_at >= retry_before
-                ):
-                    continue
-
-                if outbox.attempts >= 10:
-                    continue
-
-            except NotificationOutbox.DoesNotExist:
+            
+            except Notification.DoesNotExist:
                 continue
+
+            # recheck eligibility after obtaining the row lock.
+
+            
+
+            if (
+                outbox.claimed_at is not None
+                and outbox.claimed_at_at >= lease_before
+            ):
+                continue
+
+            if (
+                outbox.claimed_at is None
+                and outbox.dispatched_at >= lease_before
+            ):
+                continue
+
+
+            if outbox.attempts >= 10:
+                continue
+
+
+            # step 4: Acquire a temporary claim
+
+            claimed_time = timezone.now()
+
+            outbox.claimed_at = claimed_time
+            outbox.attempts += 1
+
+            outbox.save(update_fields=[
+                "claimed_at",
+                "attempts"
+            ])
+
+            # step 5: Dispatch the celery task.
 
             try:
                 create_message_notifications.delay(
@@ -179,12 +210,9 @@ def dispatch_pending_notification_outbox(batch_size=50):
                 )
 
             except Exception as error:
-
-                outbox.attempts += 1
                 outbox.last_error = str(error)[:2000]
 
                 outbox.save(update_fields=[
-                    "attempts",
                     "last_error"
                 ])
 
@@ -195,13 +223,12 @@ def dispatch_pending_notification_outbox(batch_size=50):
 
             else:
 
-                outbox.dispatched_at = timezone.now()
-                outbox.attempts += 1
+                outbox.dispatched_at = claimed_time
+                
                 outbox.last_error = ""
 
                 outbox.save(update_fields=[
                     "dispatched_at",
-                    "attempts",
                     "last_error"
                 ])
 

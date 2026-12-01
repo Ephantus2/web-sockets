@@ -159,6 +159,18 @@ class MessageSerializer(serializers.ModelSerializer):
             "reply_sender",
             "reply_content"
         ]
+
+    def validate(self, attrs):
+        content = attrs.get("content", "")
+        attachments = self.initial_data.get("attachments", [])
+
+        if not content.strip() and not attachments:
+            raise serializers.ValidationError({
+                "content": "A message must contain text or an attachment."
+            })
+
+        return attrs
+
     def get_read_by(self, obj):
         return [
             receipt.user.username for receipt in obj.read_receipts.all()

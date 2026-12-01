@@ -1,6 +1,6 @@
 import api from "../../api/client";
 
-import type { Message, PaginatedMessages, MessageReaction, MessageEditHistory } from "./types";
+import type { Message, PaginatedMessages, MessageReaction, MessageEditHistory, MessageAttachment } from "./types";
 
 export const messageService = {
     // retrieve the latest messages in a conversation
@@ -194,6 +194,39 @@ export const messageService = {
 
     getBookmarkedMessages: async () => {
         const response = await api.get('/api/bookmarks/');
+        return response.data;
+    },
+
+    // Upload attachments to a message
+
+    async uploadAttachments(
+        messageId: number,
+        files: File[]
+    ): Promise<MessageAttachment[]>{
+        const formData = new FormData();
+
+        files.forEach((file) => {
+            formData.append("files", file);
+        });
+
+        const response = await api.post<MessageAttachment[]>(`/api/messages/${messageId}/attachments/`, formData, {
+            headers: {
+                "Content-Type": undefined,
+            },
+        });
+        return response.data;
+    },
+
+    // Download an attachment through the protected endpoint
+
+    async downloadAttachment(attachmentId: number): Promise<Blob> {
+        const response = await api.get(
+            `/api/attachments/${attachmentId}/download/`,
+            {
+                responseType: "blob"
+            }
+        );
+
         return response.data;
     }
 

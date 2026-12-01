@@ -3,6 +3,10 @@ from django.conf import settings
 from django.db.migrations import autodetector
 from django.db.models import constraints
 
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
+from django.db import transaction
+
 class Conversation(models.Model):
     name = models.CharField(max_length=225, blank=True, null=True)
     participants = models.ManyToManyField(
@@ -254,3 +258,43 @@ class MessageBookmark(models.Model):
 
         def __str__(self):
             return f"{self.user} bookmarked message {self.message_id}"
+
+class MessageAttachment(models.Model):
+    message =models.ForeignKey(
+        Message,
+        on_delete=models.CASCADE,
+        related_name="attachments"
+    )
+
+    file = models.FileField(
+        upload_to="chat/attachments"
+    )
+
+    original_filename = models.CharField(
+        max_length=255
+    )
+
+    content_type = models.CharField(
+        max_length=100
+    )
+    file_size = models.PositiveBigIntegerField()
+
+    uploaded_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        ordering = ["uploaded_at"]
+
+    def __str__(self):
+        return self.original_filename
+
+@receiver(post_delete, sender=MessageAttachment)
+def delete_attachment_file(sender, instance, **kwargs):
+    if instance.file:
+        file_name = instance.file.name
+        storage = instance.file.storage
+
+        transaction.on_commit(
+            lambda: storage.delete(file_name)
+        )

@@ -3,13 +3,14 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_list_or_404, get_object_or_404
-from .models import Conversation, Message, MessageReaction, MessageEditHistory, MessageBookmark
+from .models import Conversation, Message, MessageReaction, MessageEditHistory, MessageBookmark, MessageAttachment
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
     MessageReactionSerializer,
     MessageEditHistorySerializer,
-    MessageBookmarkSerializer
+    MessageBookmarkSerializer,
+    MessageAttachmentSerializer
 )
 from .pagination import MessageCursorPagination
 
@@ -32,12 +33,33 @@ from notifications.tasks import dispatch_pending_notification_outbox
 from django.utils import timezone
 from asgiref.sync import async_to_sync
 
+import mimetypes
+from django.http import FileResponse
+import zipfile
+from io import BytesIO
+import os
+from django.utils.text import get_valid_filename
+
+import ipaddress
+import socket
+import re
+
+import http.client
+import ssl
+
+from html.parser import HTMLParser
+from urllib.parse import urlparse, urljoin
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+from rest_framework.throttling import ScopedRateThrottle
 
 
 logger = logging.getLogger(__name__)
 
 class ConversationListCreateView(APIView):
     permission_classes=[IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "link_preview"
 
     def get(self, request):
         conversation = (
@@ -1118,3 +1140,652 @@ class BookmarkedMessagesView(APIView):
 
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+def validate_attachment_content(uploaded_file):
+    file_header = uploaded_file.read(16)
+    uploaded_file.seek(0)
+
+    if uploaded_file.content_type == "image/jpeg":
+        return file_header.startswith(b"\xff\xd8\xff")
+
+    if uploaded_file.content_type == "image/png":
+        return file_header.startswith(b"\x89PNG\r\n\x1a\n")
+
+    if uploaded_file.content_type == "image/webp":
+        return (
+            file_header.startswith(b"RIFF")
+            and file_header[8:12] == b"WEBP"
+        )
+
+    if uploaded_file.content_type == "application/pdf":
+        return file_header.startswith(b"%PDF-")
+
+    if uploaded_file.content_type in {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }:
+        try:
+            with zipfile.ZipFile(uploaded_file) as archive:
+                names = archive.namelist()
+
+                if uploaded_file.content_type.endswith("wordprocessingml.document"):
+                    return "word/document.xml" in names
+
+                if uploaded_file.content_type.endswith("spreadsheetml.sheet"):
+                    return "xl/workbook.xml" in names
+
+        except (zipfile.BadZipFile, OSError):
+            return False
+
+        finally:
+            uploaded_file.seek(0)
+
+        return False
+
+    if uploaded_file.content_type == "text/plain":
+        try:
+            content = uploaded_file.read()
+
+            if b"\x00" in content:
+                return False
+            content.decode("utf-8")
+            return True
+
+        except UnicodeDecodeError:
+            
+            return False
+
+        finally:
+            uploaded_file.seek(0)
+        
+    uploaded_file.seek(0)
+    return False
+
+def sanitize_attachment_filename(filename):
+    # Remove directory paths, including Windows-style paths.
+
+    filename = os.path.basename(filename.replace("\\", "/"))
+
+    # Remove unsafe filename characters
+    filename = get_valid_filename(filename)
+
+    # Provide a fallback if the filename becomes empty.
+    if not filename:
+        filename = "attachment"
+
+    # Respect the database field's maximum length.
+
+    return filename[:255]
+
+
+class LinkMetadataParser(HTMLParser):
+
+    def __init__(self):
+        super().__init__()
+
+        # Final metadata consumed by fetch_link_metadata
+        self.title = ""
+        self.description = ""
+        self.image = ""
+
+        # Invalid metadata candidates
+        self.og_title = ""
+        self.twitter_title = ""
+        self.html_title = ""
+
+        self.og_description = ""
+        self.twitter_description = ""
+        self.html_description = ""
+
+        self.og_image = ""
+        self.twitter_image = ""
+
+        # HTML title tracking
+        self.in_title = False
+        self.title_found = False
+
+    def handle_starttag(self, tag, attrs):
+
+        attributes = dict(attrs)
+
+        # Extract HTml title as fallbackk
+
+        if tag == "title" and not self.title_found:
+            self.in_title = True
+
+        if tag != "meta":
+            return
+
+        # Meta attributes can use either property or name
+
+        property_name = (
+            attributes.get("property")
+            or attributes.get("name")
+            or ""
+        ).lower().strip()
+
+        content = attributes.get(
+            "content",
+            ""
+        ).strip()
+
+        if not content:
+            return
+
+        # Open Graph metadata
+
+        if property_name == "og:title":
+            if not self.og_title:
+                self.og_title = content
+
+        elif property_name == "og:description":
+            if not self.og_description:
+                self.og_description = content
+
+        elif property_name == "og:image":
+            if not self.og_image:
+                self.og_image = content
+
+        # Twitter Card metadata
+
+        elif property_name == "twitter:title":
+            if not self.twitter_title:
+                self.twitter_title = content
+
+        elif property_name == "twitter:description":
+            if not self.twitter_description:
+                self.twitter_description = content
+
+        elif property_name in {
+            "twitter:image",
+            "twitter:image:src"
+        }:
+            if not self.twitter_image:
+                self.twitter_image = content
+
+        elif property_name == "description":
+            if not self.html_description:
+                self.html_description = content
+
+        self.update_metadata()
+
+    def handle_data(self, data):
+
+        if self.in_title:
+            self.html_title += data
+
+    def handle_endtag(self, tag):
+
+        if tag == "title" and self.in_title:
+
+            self.in_title = False
+            self.title_found = True
+
+            self.update_metadata()
+
+    def update_metadata(self):
+        # Title priority:
+        # Open Graph > Twitter > HTML title
+
+        self.title = (
+            self.og_title
+            or self.twitter_title
+            or self.html_title
+        )
+
+        # Description priority:
+        # Open Graph > Twitter > standard HTML
+
+        self.description = (
+            self.og_description
+            or self.twitter_description
+            or self.html_description
+        )
+
+        # Image priority:
+        # Open Graph > Twitter
+
+        self.image = (
+            self.og_image
+            or self.twitter_image
+        )
+    
+
+def resolve_safe_preview_ip(url):
+
+    try:
+
+        parsed = urlparse(url)
+
+        # only HTTP and HTTPS are allowed
+        if parsed.scheme not in {"http", "https"}:
+            return None
+
+        # A hostname is required
+        if not parsed.hostname:
+            return None
+
+        # Reject embedded credentials
+        if parsed.username or parsed.password:
+            return None
+
+        # Restrict  ports to standard web ports
+        port = parsed.port
+        if parsed.scheme == "http":
+            if port is not None and port != 80:
+                return None
+            port = 80
+
+        elif parsed.scheme == "https":
+            if port is not None and port != 443:
+                return None
+            port = 443
+
+        hostname = parsed.hostname
+
+        # Reject malformed hostnames
+
+        if not hostname or hostname.endswith("."):
+            return None
+
+        # Resolve hostname
+        addresses = socket.getaddrinfo(
+            hostname,
+            port,
+            type=socket.SOCK_STREAM
+        )
+
+        if not addresses:
+            return None
+
+        resolved_ips = set()
+
+        for address in addresses:
+
+            ip = address[4][0]
+
+            try:
+                ip_obj = ipaddress.ip_address(ip)
+            except ValueError:
+                return None
+
+            # Reject privete, loopback, reserved,
+            #link-local and other non-gloal IPs
+
+            if not ip_obj.is_global:
+                return None
+
+            resolved_ips.add(ip)
+
+
+        # only proceed if all resolved IOs are public
+
+        if len(resolved_ips) != 1:
+            return None
+
+        return resolved_ips.pop()
+    
+    except (ValueError, socket.gaierror, OSError):
+        return None
+
+class PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, ip, port, timeout=5):
+        super().__init__(
+            host,
+            port=port,
+            timeout=timeout
+        )
+
+        self.ip = ip
+    def connect(self):
+        self.sock = socket.create_connection(
+            (self.ip, self.port), 
+            self.timeout
+        )
+
+class PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(
+            self,
+            host,
+            ip,
+            port,
+            timeout=5
+    ):
+        super().__init__(
+            host,
+            port=port,
+            timeout=timeout,
+            context=ssl.create_default_context()
+        )
+
+        self.ip = ip
+    def connect(self):
+        raw_socket = socket.create_connection(
+            (self.ip, self.port),
+            self.timeout
+        )
+
+        self.sock = self._context.wrap_socket(
+            raw_socket,
+            server_hostname=self.host
+        )
+class SafeRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(
+            self,
+            request,
+            response,
+            code,
+            message,
+            headers,
+            new_url
+    ):
+        raise ValueError("Website redirects are not supported.")
+    
+def resolve_preview_image_url(page_url, image_url):
+    if not image_url:
+        return None
+
+    try:
+        # Resolve relative and protocal-relative image URLs
+
+        absolute_url = urljoin(
+            page_url, image_url.strip()
+        )
+
+        parsed = urlparse(absolute_url)
+
+        # only HTTP and HTTPS images are allowed
+
+        if parsed.scheme not in {"http", "https"}:
+            return None
+
+        # Require a valid hostname
+
+        if not parsed.hostname:
+            return None
+
+        # Reject embedded credentials
+
+        if parsed.username or parsed.password:
+            return None
+
+        # Reject non-standard ports
+
+        if parsed.port is not None:
+            expected_port = (
+                443 if parsed.scheme == "https" else 80
+            )
+
+            if parsed.port != expected_port:
+                return None
+
+        return absolute_url
+    except (ValueError, TypeError):
+        return None
+
+def fetch_link_metadata(url, validated_ip):
+    parsed = urlparse(url)
+
+    hostname = parsed.hostname
+    scheme = parsed.scheme
+
+    port = parsed.port or (
+        443 if scheme == "https" else 80
+    )
+
+    # Preserve the original URL path and query
+    path = parsed.path or "/"
+
+    if parsed.query:
+        path += f"?{parsed.query}"
+
+    connection = None
+
+    try:
+        # Connect directly to the previously validated IP
+        if scheme == "https":
+            connection = PinnedHTTPSConnection(
+                hostname,
+                validated_ip,
+                port,
+                timeout=5
+            )
+        else:
+            connection = PinnedHTTPConnection(
+                hostname,
+                validated_ip,
+                port,
+                timeout=5
+            )
+
+        connection.request(
+            "GET",
+            path,
+            headers={
+                "Host": hostname,
+                "User-Agent": "LoggyLinkPreview/1.0",
+                "Accept": "text/html",
+            }
+        )
+
+        response = connection.getresponse()
+
+        # Reject redirects and unsuccessful responses
+        if response.status != 200:
+            raise ValueError("Unexpected HTTP response")
+
+        content_type = response.getheader("Content-Type", "")
+
+        if "text/html" not in content_type.lower():
+            raise ValueError("Response is not HTML")
+
+        # Reject oversized responses before downloading
+        content_length = response.getheader("Content-Length")
+
+        if content_length is not None:
+            try:
+                if int(content_length) > 1_000_000:
+                    raise ValueError("Response is too large")
+
+            except ValueError as exc:
+                if str(exc) == "Response is too large":
+                    raise
+
+                raise ValueError("Invalid content length") from exc
+
+        # Enforce a maximum read size even if Content-Length is absent
+        html_bytes = response.read(1_000_001)
+
+        if len(html_bytes) > 1_000_000:
+            raise ValueError("Response is too large")
+
+        html = html_bytes.decode("utf-8", errors="replace")
+
+        parser = LinkMetadataParser()
+        parser.feed(html)
+
+        return {
+            "title": parser.title.strip()[:300]
+            if parser.title else None,
+
+            "description": parser.description.strip()[:500]
+            if parser.description else None,
+
+            "image": resolve_preview_image_url(
+                url,
+                parser.image
+            ),
+        }
+
+    finally:
+        if connection is not None:
+            connection.close()
+    
+
+
+class LinkPreviewView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    throttle_classes = [ScopedRateThrottle]
+
+    def post(self, request):
+        url = request.data.get("url", "").strip()
+
+        validated_ip = resolve_safe_preview_ip(url)
+
+        if not validated_ip:
+            return Response(
+                {"error": "Invalid or unsafe URL."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            metadata = fetch_link_metadata(url, validated_ip)
+            return Response(
+                metadata,
+                status=status.HTTP_200_OK
+            )
+
+        except ValueError as error:
+            return Response(
+                {"error": str(error)},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to fetch link metadata for user %s",
+                request.user.id
+            )
+
+            return Response(
+                {"error": "Unable to fetch link preview."},
+                status=status.HTTP_502_BAD_GATEWAY
+            )
+
+class MessageAttachmentUploadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    MAX_FILE_SIZE = 10 * 1024 * 1024 # 10 MB
+
+    MAX_ATTACHMENTS = 5
+
+    ALLOWED_TYPES = {
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "text/plain",
+    }
+
+
+    def post(self, request, message_id):
+
+        # 1. Verify conversation membership
+
+        message = get_object_or_404(
+            Message,
+            id=message_id,
+            conversation__participants=request.user
+        )
+
+        if message.is_deleted:
+            return Response(
+                {"error": "Cannot attach files to a deleted message."},
+                status = status.HTTP_400_BAD_REQUEST
+            )
+
+        # 2. Retrieve uploadeded files
+
+        files = request.FILES.getlist("files")
+
+        if not files:
+            return Response(
+                {"error": "At least one file is required"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if len(files) > self.MAX_ATTACHMENTS:
+            return Response(
+                {"error": "You can upload a maximum of 5 files at once"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 3. validate all files before saving any
+
+        for uploaded_file in files:
+            if uploaded_file.size > self.MAX_FILE_SIZE:
+                return Response({
+                    "error":  f"{uploaded_file.name} exceeds the 10 MB limit."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if uploaded_file.content_type not in self.ALLOWED_TYPES:
+                return Response(
+                    {
+                        "error": f"{uploaded_file.name} has an unsupported file type."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if not validate_attachment_content(uploaded_file):
+                return Response(
+                    {"error": f"{uploaded_file.name} does not match its file type."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            # 4. Save the attachments
+
+        attachments = []
+
+        for uploaded_file in files:
+            safe_filename = sanitize_attachment_filename(
+                uploaded_file.name
+            )
+
+            attachment = MessageAttachment.objects.create(
+                message=message,
+                file=uploaded_file,
+                original_filename=safe_filename,
+                content_type = uploaded_file.content_type,
+                file_size=uploaded_file.size
+            )
+
+            attachments.append(attachment)
+
+        
+        # return serialized attachments
+        serializer = MessageAttachmentSerializer(
+            attachments,
+            many=True,
+            context={"request": request}
+        )
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED
+        )
+
+class MessageAttachmentDownloadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, attachment_id):
+        attachment = get_object_or_404(
+            MessageAttachment.objects.select_related(
+                "message__conversation"
+            ),
+            id= attachment_id,
+            message__conversation__participants = request.user
+        )
+
+        response = FileResponse(
+            attachment.file.open("rb"),
+            as_attachment=True,
+            filename = attachment.original_filename,
+            content_type=attachment.content_type
+        )
+
+        response["X-Content-Type-Options"] = "nosniff"
+
+        return response

@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark
+from .models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark, MessageAttachment
 
 User = get_user_model()
 
@@ -25,6 +25,28 @@ class ConversationSerializer(serializers.ModelSerializer):
             "created_at",
             "uploaded_at"
         ]
+
+class MessageAttachmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MessageAttachment
+
+        fields = [
+            "id",
+            "file",
+            "original_filename",
+            "content_type",
+            "file_size",
+            "uploaded_at"
+        ]
+
+        read_only_fields = [
+            "id",
+            "original_filename",
+            "content_type",
+            "file_size",
+            "uploaded_at"
+        ]
+
 class MessageReactionSerializer(serializers.ModelSerializer):
     user = serializers.StringRelatedField(read_only=True)
 
@@ -46,9 +68,18 @@ class MessageReactionSerializer(serializers.ModelSerializer):
         ]
 
 class MessageSerializer(serializers.ModelSerializer):
+    content = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=5000
+    )
     sender = serializers.StringRelatedField(read_only=True)
     read_by=serializers.SerializerMethodField()
     reactions = MessageReactionSerializer(
+        many=True,
+        read_only=True
+    )
+    attachments = MessageAttachmentSerializer(
         many=True,
         read_only=True
     )
@@ -99,6 +130,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "is_deleted",
             "deleted_at",
             "reactions",
+            "attachments",
             "is_pinned",
             "pinned_at",
             "pinned_by",

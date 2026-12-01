@@ -6,7 +6,7 @@ from django.test import TestCase, override_settings
 
 from rest_framework.test import APIClient
 
-from chat.models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark
+from chat.models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark, MessageAttachment
 from notifications.models import Notification, NotificationOutbox
 
 from unittest.mock import mock_open, patch
@@ -15,6 +15,9 @@ from django.utils import timezone
 
 
 from asgiref.sync import async_to_sync
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.urls import reverse
+
 
 User = get_user_model()
 
@@ -1951,3 +1954,516 @@ class ChatAPITests(TestCase):
         response = self.client.get("/api/bookmarks/")
 
         self.assertEqual(response.status_code, 401)
+
+    def test_user_can_upload_attachment_to_message(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Here is the document"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "notes.txt",
+            b"This is a test attachment.",
+            content_type="text/plain"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {
+                "files": uploaded_file
+            },
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        # verify the attachment appears in the response
+
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(
+            response.data[0]["original_filename"],
+            "notes.txt"
+        )
+
+        # Verify the attachment was saved in the database.
+
+        attachment = MessageAttachment.objects.get(
+            message=message
+        )
+
+        self.assertEqual(attachment.original_filename, "notes.txt")
+        self.assertEqual(attachment.file_size, len(b"This is a test attachment."))
+
+    def test_non_participant_cannot_upload_attachment(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Protected message"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "secret.txt",
+            b"Unauthorized upload",
+            content_type="text/plain"
+        )
+
+        self.client.force_authenticate(user=self.charlie)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {
+                "files": uploaded_file
+            },
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+        self.assertEqual(
+            MessageAttachment.objects.filter(message=message).count(),
+            0
+        )
+
+    def test_upload_rejects_file_larger_than_10mb(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Large file test"
+        )
+
+        oversized_file = SimpleUploadedFile(
+            "large.txt",
+            b"a" * (10 * 1024 * 1024 + 1),
+            content_type="text/plain"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {
+                "files": oversized_file
+            },
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.assertEqual(
+            MessageAttachment.objects.filter(message=message).count(),
+            0
+        )
+
+    def test_upload_rejects_unsupported_file_type(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Unsupported file test"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "malware.exe",
+            b"fake executable content",
+            content_type="application/x-msdownload"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {
+                "files": uploaded_file
+            },
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.assertEqual(MessageAttachment.objects.filter(message=message).count(), 0)
+
+    def test_upload_rejects_more_than_5_files(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Multiple attachment test"
+        )
+
+        uploaded_files = [
+            SimpleUploadedFile(
+                f"file_{i}.txt",
+                b"Test file content",
+                content_type="text/plain"
+            )
+            for i in range(6)
+        ]
+
+        self.client.force_authenticate(user=self.alice)
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {
+                "files": uploaded_files
+            },
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(MessageAttachment.objects.filter(message=message).count(), 0)
+
+    def test_user_can_download_attachment(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Download test"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "notes.txt",
+            b"Hello, attachment!",
+            content_type="text/plain"
+        )
+
+        attachment = MessageAttachment.objects.create(
+            message=message,
+            file=uploaded_file,
+            original_filename="notes.txt",
+            content_type="text/plain",
+            file_size=uploaded_file.size
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.get(
+            f"/api/attachments/{attachment.id}/download/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(
+            response["Content-Disposition"],
+            'attachment; filename="notes.txt"'
+        )
+
+        self.assertEqual(
+            b"".join(response.streaming_content),
+            b"Hello, attachment!"
+        )
+
+    def test_non_participant_cannot_download_attachment(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Private attachment"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "private.txt",
+            b"Private content",
+            content_type="text/plain"
+        )
+
+        attachment = MessageAttachment.objects.create(
+            message=message,
+            file=uploaded_file,
+            original_filename="private.txt",
+            content_type="text/plain",
+            file_size = uploaded_file.size
+        )
+
+        self.client.force_authenticate(user=self.charlie)
+        response = self.client.get(
+            f"/api/attachments/{attachment.id}/dowmload/"
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_unauthenticated_user_cannot_download_attachment(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Protected attachment"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "protected.txt",
+            b"Protected content",
+            content_type="text/plain"
+        )
+
+        attachment = MessageAttachment.objects.create(
+            message=message,
+            file=uploaded_file,
+            original_filename="protected.txt",
+            content_type="text/plain",
+            file_size=uploaded_file.size
+        )
+
+        response = self.client.get(
+            f"/api/attachments/{attachment.id}/download/"
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_unauthenticated_user_cannot_upload_attachment(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Protected message"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "notes.txt",
+            b"Test content",
+            content_type="text/plain"
+        )
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {"files": [uploaded_file]},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+        self.assertEqual(MessageAttachment.objects.filter(message=message).count(), 0)
+
+    def test_cannot_upload_attachment_to_deleted_message(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Deleted message",
+            is_deleted=True
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "notes.txt",
+            b"Test content",
+            content_type = "text/plain"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {
+                "files": [uploaded_file]
+            },
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.assertEqual(
+            MessageAttachment.objects.filter(message=message).count(),
+            0
+        )
+
+    def test_upload_rejects_request_without_files(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Attachment test"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(MessageAttachment.objects.filter(message=message).count(), 0)
+
+    def test_uploaded_rejects_mime_type_spoofing(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="MIME spoofing test"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "fake.txt",
+            b"\x7fELF\x02\x01\x01\x00maliciouscontent",
+            content_type="text/plain"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {"files": [uploaded_file]},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(MessageAttachment.objects.filter(message=message).count(), 0)
+
+    def test_deleting_attachment_removes_physical_file(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="File cleanup test"
+        )
+
+        attachment = MessageAttachment.objects.create(
+            message=message,
+            file=SimpleUploadedFile(
+                "cleanup.txt",
+                b"test file content",
+                content_type="text/plain"
+            ),
+
+            original_filename="cleanup.txt",
+            content_type="text/plain",
+            file_size=len(b"test file content")
+        )
+
+        file_name = attachment.file.name
+        storage = attachment.file.storage
+
+        self.assertTrue(storage.exists(file_name))
+
+        with self.captureOnCommitCallbacks(execute=True):
+            attachment.delete()
+
+        self.assertFalse(storage.exists(file_name))
+
+    def test_deleting_message_removes_attachment_files(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Cascade cleanup test"
+        )
+
+        attachment = MessageAttachment.objects.create(
+            message=message,
+            file=SimpleUploadedFile(
+                "cascade.txt",
+                b"cascade test content",
+                content_type="text/plain"
+            ),
+            original_filename="cascade.txt",
+            content_type="text/plain",
+            file_size=len(b"cascade test content")
+        )
+
+        file_name = attachment.file.name
+        storage = attachment.file.storage
+
+        self.assertTrue(storage.exists(file_name))
+
+        with self.captureOnCommitCallbacks(execute=True):
+            message.delete()
+
+        self.assertFalse(storage.exists(file_name))
+
+
+    def test_upload_sanitizes_unsafe_filename(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Filename security test"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "../../unsafe file?.txt",
+            b"Safe text content",
+            content_type="text/plain"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            reverse(
+                "message-attachments",
+                kwargs={"message_id": message.id}
+            ),
+            {"files": uploaded_file},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(len(response.data), 1)
+        attachment = MessageAttachment.objects.get(
+            message=message
+        )
+
+        self.assertEqual(
+            attachment.original_filename,
+            "unsafe_file.txt"
+        )
+
+    def test_upload_truncates_long_filename(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Long filename test"
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "a" * 300 + ".txt",
+            b"Valid text content",
+            content_type="text/plain"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            reverse(
+                "message-attachments",
+                kwargs={"message_id": message.id}
+            ),
+            {"files": uploaded_file},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        attachement = MessageAttachment.objects.get(
+            message=message
+        )
+
+        self.assertLessEqual(
+            len(attachement.original_filename), 255
+        )
+
+    def test_invalid_file_prevents_all_attachments_from_being_saved(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Multiple upload validation test"
+        )
+
+        valid_file = SimpleUploadedFile(
+            "valid.txt",
+            b"Valid text content",
+            content_type = "text/plain"
+        )
+
+        invalid_file = SimpleUploadedFile(
+            "invalid.exe",
+            b"Executable content",
+            content_type="application/octet-stream"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            reverse(
+                "message-attachments",
+                kwargs={"message_id": message.id}
+            ),
+            {"files": [valid_file, invalid_file]},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.assertEqual(
+            MessageAttachment.objects.filter(message=message).count(), 0
+        )
+        

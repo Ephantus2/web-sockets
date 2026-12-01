@@ -10,7 +10,9 @@ import {
   Forward,
   Reply,
   MoreHorizontal,
-  Bookmark
+  Bookmark,
+  File,
+  Download
 } from "lucide-react";
 
 import { useMessages } from "./useMessages";
@@ -21,6 +23,9 @@ import MessageEditHistory from "./MessageEditHistory";
 import type { Message } from "./types";
 import type { Conversation } from "../conversations/types";
 
+import AttachmentImage from "./AttachmentImage";
+import AttachmentPDF from "./AttachmentPDF";
+import LinkPreview from "./LinkPreview";
 import { useAuth } from "../../context/AuthContext";
 
 import MessageReactions from "./MessageReactions";
@@ -31,6 +36,16 @@ interface MessagePanelProps {
   onOpenBookmarkedMessage: (conversationId: number, messageId: number) => void;
   pendingBookmarkMessageId: number | null;
   onClearPendingBookmark: () => void;
+}
+
+const formatFileSize = (bytes: number) => {
+  if (bytes < 1024) return `${bytes} B`;
+
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024). toFixed(1) } KB`
+  }
+
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 const MessagePanel = ({
@@ -79,6 +94,12 @@ const MessagePanel = ({
   const [bookmarkedMessages, setBookmarkedMessages] = useState<number[]>([])
   const [showBookmarks, setShowBookmarks] = useState(false)
   const [savedMessages, setSavedMessages] = useState<Message[]>([])
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<number | null>(null)
+  const [attachmentDownloadError, setAttachmentDownloadError] = useState<string | null>(null)
+  const [failedAttachment, setFailedAttachment] = useState<{
+    attachmentId: number;
+    filename: string;
+  } | null>(null)
 
   // message forwading
 
@@ -365,9 +386,38 @@ console.log("Search results:", response.results);
 
   // send messages through the websocket
 
-  const handleSendMessage = async (content: string) => {
-    sendMessage(content, replyingTo?.id ?? null);
-    setReplyingTo(null);
+  const handleSendMessage = async (content: string, files: File[]) => {
+    // keep the existing Websocket flow for text-only messages.
+
+    if (files.length === 0) {
+      sendMessage(content, replyingTo?.id??null);
+      return;
+    }
+
+    try {
+      // First, create the message through the REST API.
+
+      const createdMessage = await messageService.sendMessage(
+        conversationId,
+        content,
+        replyingTo?.id ?? null
+      );
+
+      // Then upload the selected files using the new created message ID
+
+      await messageService.uploadAttachments(
+        createdMessage.id,
+        files
+      );
+
+      // Reload messages so the uploaded attachments are included.
+
+      await refreshMessages();
+
+      setReplyingTo(null);
+    } catch (error) {
+      console.error("Failed to send message with attachments:", error);
+    }
   };
 
   const handleEditMessage = async (messageId: number) => {
@@ -442,6 +492,45 @@ console.log("Search results:", response.results);
       console.error("Failed to delete message:", error);
     }
   };
+
+  const handleDownloadAttachment = async (
+    attachmentId: number,
+    filename: string
+  ) => {
+    try {
+      setAttachmentDownloadError(null)
+      setFailedAttachment(null)
+      setDownloadingAttachmentId(attachmentId)
+      const blob = await messageService.downloadAttachment(attachmentId);
+
+      const downloadUrl = URL.createObjectURL(blob)
+
+      const link = document.createElement("a");
+
+      link.href = downloadUrl
+      link.download = filename;
+
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link)
+      
+      setTimeout(() => {
+        URL.revokeObjectURL(downloadUrl);
+      }, 1000);
+
+
+    } catch (error) {
+      console.error("Failed to download attachment:", error);
+      setAttachmentDownloadError("Unable to download this attachment. please try again.")
+      setFailedAttachment({
+        attachmentId,
+        filename,
+      })
+    } finally {
+      setDownloadingAttachmentId(null)
+    }
+  }
+  
 
   const handleReact = async (messageId: number, emoji: string) => {
     try {
@@ -967,6 +1056,29 @@ console.log("Search results:", response.results);
               </button>
             </div>
           )}
+          {
+            attachmentDownloadError && (
+              <div className="mx-auto max-w-md rounded-lg border border-red-500/20
+              bg-red-500/10 p-3 text-center text-sm text-red-400">
+                <p>{attachmentDownloadError}</p>
+
+                {failedAttachment && (
+                  <button
+                  type="button"
+                  onClick={() => handleDownloadAttachment(
+                    failedAttachment.attachmentId,
+                    failedAttachment.filename
+                  )}
+                  className="mt-2 font-semibold text-red-300 underline
+                  transition hover:text-red-200"
+                  >
+                    Retry Download
+                  </button>
+                )}
+              </div>
+
+            )
+          }
           {messages.map((message) => {
             const isOwnMessage = message.sender === user?.username;
 
@@ -982,7 +1094,7 @@ console.log("Search results:", response.results);
                   highlightedMessageId === message.id ? "bg-yellow-500/20 ring-2 ring-yellow-400" : ""
                 }`}
               >
-                <div className="max-w-[90%] sm:max-w-2xl">
+                <div className="min-w-0 w-full max-w-[90%] sm:max-w-2xl">
                   <div
                     className={`mb-1 text-xs text-slate-500 ${isOwnMessage ? "text-right" : "text-left"}`}
                   >
@@ -1055,7 +1167,7 @@ console.log("Search results:", response.results);
                       )}
 
                       <div
-                        className={`inline-block rounded-2xl px-4 py-3 text-sm
+                        className={`inline-block min-w-0 max-w-full rounded-2xl px-4 py-3 text-sm
                                     ${isOwnMessage ? "rounded-tr-sm bg-blue-600 text-white" : "rounded-tl-sm bg-slate-800 text-slate-200"}`}
                       >
                         {message.reply_to && (
@@ -1075,7 +1187,98 @@ console.log("Search results:", response.results);
                             <p className="truncate text-xs text-slate-300">{message.reply_content || "Original Message"}</p>
                           </button>
                         )}
-                        {message.content}
+                        {message.content && (
+                          <LinkPreview  content={message.content}/>
+                        )}
+
+                        {message.attachments && message.attachments.length > 0 && (
+                          <div className="mt-2 space-y-2">
+                            {message.attachments.map((attachment) => {
+                              const isImage = [
+                                "image/jpeg",
+                                "image/png",
+                                "image/webp",
+                              ].includes(attachment.content_type);
+
+                              const isPDF = attachment.content_type === "application/pdf"
+                              const fileExtension = attachment.original_filename.split(".").pop()?.toUpperCase() || "FILE";
+                              const fileColor = fileExtension === "PDF" ? "text-red-400 bg-red-500/10"
+                              : ["DOC", "DOCX"].includes(fileExtension) ? "text-blue-400 bg-blue-500/10" : ["XLS", "XLSX", "CSV"].includes(fileExtension) ? "text-green-400 bg-green-500/10" : "text-slate-400 bg-slate-500/10";
+                              
+                              if (isImage) {
+                                return (
+                                  <div key={attachment.id}>
+                                      <AttachmentImage
+                                      attachmentId={attachment.id}
+                                      filename={attachment.original_filename}
+                                     />
+                                  </div>
+                                )
+                              }
+
+                              if (isPDF) {
+                                return (
+                                  <div key={attachment.id} >
+                                    <AttachmentPDF attachmentId={attachment.id} filename={attachment.original_filename} />
+
+                                  </div>
+                                )
+                              }
+
+                              return (
+                                <button
+                                key={attachment.id}
+                                type="button"
+                                disabled={downloadingAttachmentId === attachment.id}
+                                aria-label={`Download ${attachment.original_filename}`}
+                                onClick={() => handleDownloadAttachment(attachment.id, attachment.original_filename)}
+                                className="flex w-full items-center gap-3 rounded-lg border border-slate-600 bg-slate-900/50 p-3 text-left transition hover:bg-slate-700
+                                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
+                                   text-xs font-bold transition-colors duration-200 ${fileColor}`}>
+                                    <div className="flex items-center gap-1">
+                                      <File size={14} />
+                                    {fileExtension}
+                                    </div>
+                                    
+                                  </div>
+                                  <div className="min-w-0  flex-1">
+                                    <p className="min-w-0 break-all text-sm font-medium text-white">
+                                      {attachment.original_filename}
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-400">
+                                      {formatFileSize(attachment.file_size)}
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-500">
+                                      {new Date(attachment.uploaded_at).toLocaleString(
+                                        [],
+                                        {
+                                          dateStyle: "medium",
+                                          timeStyle: "short"
+                                        }
+                                      )}
+                                    </p>
+                                  </div>
+                                  <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-blue-400
+                                  transition-colors group-hover:text-blue-300">
+                                    {downloadingAttachmentId === attachment.id ? (
+                                      <>
+                                      <RefreshCw size={14} className="animate-spin" />
+                                      Downloading...
+                                      </>
+                                    ) : (
+                                      <>
+                                      <Download size={14} />
+                                      Download
+                                      </>
+                                    )}
+                                  </span>
+                                </button>
+                              )
+                            })}
+                          </div>
+                        )}
                       </div>
 
                       <MessageReactions

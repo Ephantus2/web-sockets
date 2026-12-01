@@ -1,3 +1,12 @@
+export interface MessageAttachment {
+    id: number;
+    file: string;
+    original_filename: string;
+    content_type: string;
+    file_size: number;
+    uploaded_at: string;
+}
+
 export interface Message {
     id: number;
     conversation: number;
@@ -10,6 +19,7 @@ export interface Message {
     is_deleted: boolean;
     deleted_at: string | null;
     reactions?: MessageReaction[];
+    attachments?: MessageAttachment[];
     is_pinned: boolean;
     pinned_at: string | null;
     pinned_by: string | null;

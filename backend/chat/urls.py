@@ -12,7 +12,10 @@ from .views import (
     MessageForwadedView,
     MessageEditHistoryView,
     MessageBookmarkView,
-    BookmarkedMessagesView
+    BookmarkedMessagesView,
+    MessageAttachmentUploadView,
+    MessageAttachmentDownloadView,
+    LinkPreviewView
 )
 
 urlpatterns = [
@@ -28,5 +31,8 @@ urlpatterns = [
     path("conversations/<int:conversation_id>/messages/<int:message_id>/history/", MessageEditHistoryView.as_view(), name="message-edit-history"),
     path("conversations/<int:conversation_id>/messages/<int:message_id>/retrieve/", MessageByIdView.as_view(), name="message-by-id"),
     path("messages/<int:message_id>/bookmark/", MessageBookmarkView.as_view(), name="message-bookmark"),
+    path("messages/<int:message_id>/attachments/", MessageAttachmentUploadView.as_view(), name="message-attachments"),
+    path("attachments/<int:attachment_id>/download/", MessageAttachmentDownloadView.as_view(), name="message-attachment-download"),
     path("bookmarks/", BookmarkedMessagesView.as_view(), name="bookmarked-messages"),
+    path("link-preview/", LinkPreviewView.as_view(), name="link-preview"),
 ]

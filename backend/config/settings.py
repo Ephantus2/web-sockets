@@ -179,6 +179,9 @@ STATIC_URL = 'static/'
 
 STATIC_ROOT =  BASE_DIR / "staticfiles"
 
+MEDIA_URL = "/media/"
+MEDIA_ROOT = BASE_DIR / "media"
+
 STORAGES = {
     "default": {
         "BACKEND": "django.core.files.storage.FileSystemStorage",
@@ -205,6 +208,9 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_THROTTLE_RATES": {
+    "link_preview": "10/minute",
+},
 }
 
 ASGI_APPLICATION = "config.asgi.application"
@@ -356,3 +362,4 @@ LOGGING = {
 SLOW_REQUEST_THRESHOLD_MS = 1000
 
 SLOW_DATABASE_QUERY_THRESHOLD_MS = 100
+

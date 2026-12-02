@@ -220,6 +220,12 @@ REDIS_URL = os.getenv(
     "redis://127.0.0.1:6379/0"
 )
 
+# Websocket message rate limiting.
+# Limit is applied per authenticated user across all conversations.
+
+WS_MESSAGE_RATE_LIMIT = 10
+WS_MESSAGE_RATE_WINDOW = 10 # seconds
+
 
 CHANNEL_LAYERS = {
     "default": {

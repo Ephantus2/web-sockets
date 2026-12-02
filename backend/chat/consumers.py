@@ -16,6 +16,11 @@ from notifications.tasks import dispatch_pending_notification_outbox
 
 import logging
 
+from .rate_limit import (
+    check_message_rate_limit,
+    RateLimitBackendUnavailable,
+)
+
 logger = logging.getLogger(__name__)
 
 @database_sync_to_async
@@ -334,6 +339,44 @@ class ChatConsumer(AsyncWebsocketConsumer):
         )
         if not is_member:
             await self.close(code=4403)
+            return
+
+        # Rate-limit actual message sends.
+        # typing, read receipts, and sync events are not limited here.
+
+        try:
+            allowed, retry_after = (
+                await check_message_rate_limit(self.user.id)
+            )
+
+        except RateLimitBackendUnavailable:
+            logger.exception(
+                "Redis rate-limit check failed for user=%s",
+                self.user.id
+            )
+
+            await self.send(text_data=json.dumps({
+                "type": "error",
+                "code": "rate_limit_unavailable",
+                "message": (
+                    "Message sending is temporarily unavailable."
+                    "Please try again."
+                ),
+            }))
+
+            return
+
+        if not allowed:
+            await self.send(text_data=json.dumps({
+                "type": "error",
+                "code": "message_rate_limited",
+                "message": (
+                    "You're sending messages too quickly. "
+                    "Please wait before sending another message."
+                ),
+                "retry_after": retry_after
+            }))
+
             return
 
         saved = await save_message(

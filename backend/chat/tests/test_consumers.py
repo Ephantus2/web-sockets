@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 
 from asgiref.sync import async_to_sync
 from channels.db import database_sync_to_async
@@ -12,6 +12,8 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from chat.models import Conversation, Message
 from config.asgi import application
+from chat.rate_limit import RateLimitBackendUnavailable
+from notifications.models import NotificationOutbox
 
 User = get_user_model()
 
@@ -127,6 +129,164 @@ class ChatConsumerTests(TransactionTestCase):
             connected, _ = await communicator.connect()
 
             self.assertFalse(connected)
+
+        async_to_sync(run_test)()
+
+    @patch("chat.consumers.dispatch_pending_notification_outbox.delay")
+    @patch("chat.consumers.check_message_rate_limit", new_callable=AsyncMock)
+    def test_rate_limited_message_is_not_saved_and_connection_remains_open(
+        self,
+        mock_rate_limit,
+        mock_notification_task,
+    ):
+        mock_rate_limit.return_value = (False, 7)
+        token = self.get_token(self.alice)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers=[(b"origin", b"http://testserver")]
+        )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected. Close code: {close_code}",
+            )
+
+            welcome = await communicator.receive_json_from()
+
+            self.assertEqual(
+                welcome["type"],
+                "connection_established",
+            )
+
+            # First message should be rejected by the rate limiter.
+
+            await communicator.send_json_to({
+                "message": "Rate limited message",
+            })
+
+            response = await communicator.receive_json_from()
+
+            self.assertEqual(response["code"], "message_rate_limited",)
+
+            self.assertEqual(response["retry_after"], 7)
+
+            # Rejected messages must not create a message or outbox event.
+
+            self.assertEqual(
+                await self.message_and_outbox_counts(
+                    "Rate limited message"
+                ),
+                (0, 0)
+            )
+
+            mock_notification_task.assert_not_called()
+
+            # Simulate the next message being allowed.
+
+            mock_rate_limit.return_value = (True, 0)
+
+            await communicator.send_json_to({
+                "message": "Message after rate limit",
+            })
+
+            response = await communicator.receive_json_from()
+
+            self.assertEqual(response["type"], "chat_message")
+            self.assertEqual(
+                response["message"]["content"],
+                "Message after rate limit",
+            )
+
+            self.assertEqual(
+                await self.message_and_outbox_counts(
+                    "Message after rate limit"
+                ),
+                (1,1),
+            )
+
+            mock_notification_task.assert_called_once()
+
+            await communicator.disconnect()
+
+        async_to_sync(run_test)()
+
+    @patch("chat.consumers.dispatch_pending_notification_outbox.delay")
+    @patch("chat.consumers.check_message_rate_limit", new_callable=AsyncMock)
+    def test_rate_limit_backend_failure_rejects_message_and_keeps_connection_open(
+        self,
+        mock_rate_limit,
+        mock_notification_task,
+    ):
+        mock_rate_limit.side_effect = [
+            RateLimitBackendUnavailable(),
+            (True, 0),
+        ]
+
+        token = self.get_token(self.alice)
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers=[(b"origin", b"http://testserver")]
+        )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected. Close code: {close_code}",
+            )
+
+            welcome = await communicator.receive_json_from()
+
+            self.assertEqual(
+                welcome["type"],
+                "connection_established",
+            )
+
+            # Redis failure must fail closed.
+
+            await communicator.send_json_to({
+                "message": "Redis failure message",
+            })
+
+            response = await communicator.receive_json_from()
+
+            self.assertEqual(
+                response["code"],
+                "rate_limit_unavailable",
+            )
+
+            self.assertEqual(
+                await self.message_and_outbox_counts(
+                    "Redis failure message"
+                ),
+                (0, 0),
+            )
+
+            mock_notification_task.assert_not_called()
+
+            # The connection should still accept a message after recovery
+
+            await communicator.send_json_to({
+                "message": "Message after Redis recovery",
+            })
+
+            response = await communicator.receive_json_from()
+
+            self.assertEqual(response["type"], "chat_message")
+            self.assertEqual(response["message"]["content"], "Message after Redis recovery",)
+            self.assertEqual(await self.message_and_outbox_counts(
+                "Message after Redis recovery"
+            ), (1, 1))
+
+            mock_notification_task.assert_called_once()
+            await communicator.disconnect()
 
         async_to_sync(run_test)()
 
@@ -368,6 +528,22 @@ class ChatConsumerTests(TransactionTestCase):
 
             await communicator.disconnect()
             async_to_sync(run_test)()
+
+    @database_sync_to_async
+    def message_and_outbox_counts(self, content):
+        message_count = Message.objects.filter(
+            conversation = self.conversation,
+            content=content,
+            sender=self.alice
+        ).count()
+
+        outbox_count = NotificationOutbox.objects.filter(
+            message__conversation=self.conversation,
+            message__content=content,
+            message__sender=self.alice,
+        ).count()
+
+        return message_count, outbox_count
 
     @database_sync_to_async
     def message_exists(self):

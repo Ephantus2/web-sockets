@@ -23,6 +23,13 @@ export const notificationService = {
         return response.data
     },
 
+    // Fetch the total unread notification count.
+
+    async getUnreadCount(): Promise<number> {
+        const response = await api.get<{unread_count: number;}>("/api/notifications/unread-count/")
+        return response.data.unread_count
+    },
+
     async markAsRead(id: number): Promise<Notification> {
         const response = await api.patch<Notification>(
             `/api/notifications/${id}/read/`

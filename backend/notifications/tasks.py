@@ -18,87 +18,202 @@ logger = logging.getLogger(__name__)
 
 User = get_user_model()
 
-@shared_task(
-        bind=True,
-        autoretry_for=(Exception,),
-        retry_backoff=True,
-        retry_backoff_max=600,
-        retry_jitter=True,
-        max_retries=5,
-)
-def create_message_notifications(self, message_id, recipient_ids, outbox_id=None):
-    message = Message.objects.select_related(
-        "sender",
-        "conversation"
-    ).get(id=message_id)
+@shared_task
+def create_message_notifications(message_id, recipient_ids, outbox_id=None):
 
-    notifications = []
-
-    with transaction.atomic():
-        for recipient in User.objects.filter(id__in=recipient_ids):
-            notification, created = Notification.objects.get_or_create(
-                recipient=recipient,
-                source_message=message,
-                defaults={
-                    "sender": message.sender,
-                    "notification_type": "MESSAGE",
-                    "title": f"{message.sender} sent you a message",
-                    "message": message.content[:200],
-                    "conversation": message.conversation,
-
-                }
-
-            )
-            notifications.append(notification)
-
-
-    channel_layer = get_channel_layer()
-
-    if channel_layer is None:
-        raise RuntimeError("Could not connect to the channel layer.")
-
-    for notification in notifications:
-        event = {
-            "id": notification.id,
-            "sender": str(notification.sender),
-            "notification_type": notification.notification_type,
-            "title": notification.title,
-            "message": notification.message,
-            "conversation": message.conversation_id,
-            "is_read": notification.is_read,
-            "created_at": notification.created_at.isoformat()
-        }
-
-        async_to_sync(channel_layer.group_send)(
-            f"user_{notification.recipient_id}_notifications",
-            {
-                "type": "notification_message",
-                "notification": event
-            }
-        )
+    # STEP 1: Acquire a processing lease.
 
     if outbox_id is not None:
-        NotificationOutbox.objects.filter(
-            id=outbox_id,
-            completed_at__isnull=True,
-            failed_at__isnull=True
-        ).update(
-            completed_at=timezone.now()
-        )
 
-        logger.info(
-            "Outbox event %s completed successfully.",
+        with transaction.atomic():
+
+            try:
+                outbox = (
+                    NotificationOutbox.objects
+                    .select_for_update()
+                    .get(id=outbox_id)
+                )
+
+            except NotificationOutbox.DoesNotExist:
+                logger.warning(
+                    "Outbox event %s no longer exists.",
+                    outbox_id
+                )
+                return 0
+
+            # A completed or permanently failed event
+            # must not be processed again.
+
+            if (
+                outbox.completed_at is not None
+                or outbox.failed_at is not None
+            ):
+                return 0
+
+            # Prevent another worker from processing an
+            # event that already has an active lease.
+
+            lease_before = timezone.now() - timedelta(minutes=6)
+
+            if (
+                outbox.processing_at is not None
+                and outbox.processing_at >= lease_before
+            ):
+                logger.info(
+                    "Outbox event %s is already being processed.",
+                    outbox_id
+                )
+                return 0
+
+            # Acquire or renew the processing lease.
+
+            outbox.processing_at = timezone.now()
+
+            outbox.save(
+                update_fields=["processing_at"]
+            )
+
+    # STEP 2: Process the notification event.
+
+    try:
+
+        message = Message.objects.select_related(
+            "sender",
+            "conversation"
+        ).get(id=message_id)
+
+        notifications = []
+
+        # Create or retrieve notifications transactionally.
+
+        with transaction.atomic():
+
+            for recipient in User.objects.filter(
+                id__in=recipient_ids
+            ):
+
+                notification, created = Notification.objects.get_or_create(
+                    recipient=recipient,
+                    source_message=message,
+                    defaults={
+                        "sender": message.sender,
+                        "notification_type": "MESSAGE",
+                        "title": f"{message.sender} sent you a message",
+                        "message": message.content[:200],
+                        "conversation": message.conversation,
+                    }
+                )
+
+                notifications.append(notification)
+
+        # STEP 3: Broadcast notifications through WebSockets.
+
+        channel_layer = get_channel_layer()
+
+        if channel_layer is None:
+            raise RuntimeError(
+                "Could not connect to the channel layer."
+            )
+
+        for notification in notifications:
+
+            event = {
+                "id": notification.id,
+                "sender": str(notification.sender),
+                "notification_type": notification.notification_type,
+                "title": notification.title,
+                "message": notification.message,
+                "conversation": message.conversation_id,
+                "is_read": notification.is_read,
+                "created_at": notification.created_at.isoformat()
+            }
+
+            async_to_sync(channel_layer.group_send)(
+                f"user_{notification.recipient_id}_notifications",
+                {
+                    "type": "notification_message",
+                    "notification": event
+                }
+            )
+
+        # STEP 4: Mark the event as successfully completed.
+
+        if outbox_id is not None:
+
+            NotificationOutbox.objects.filter(
+                id=outbox_id,
+                completed_at__isnull=True,
+                failed_at__isnull=True
+            ).update(
+                completed_at=timezone.now(),
+                processing_at=None,
+                last_error=""
+            )
+
+            logger.info(
+                "Outbox event %s completed successfully.",
+                outbox_id
+            )
+
+        return len(notifications)
+
+    except Exception as error:
+
+        # STEP 5: Release the processing lease after failure.
+        #
+        # The dispatcher can retry this event later.
+
+        if outbox_id is not None:
+
+            NotificationOutbox.objects.filter(
+                id=outbox_id,
+                completed_at__isnull=True,
+                failed_at__isnull=True
+            ).update(
+                processing_at=None,
+                last_error=str(error)[:2000]
+            )
+
+        logger.exception(
+            "Failed to process notification outbox event %s",
             outbox_id
         )
 
-    return len(notifications)
+        raise
 
 @shared_task
 def dispatch_pending_notification_outbox(batch_size=50):
 
-    lease_before = timezone.now() - timedelta(minutes=2)
+    lease_before = timezone.now() - timedelta(minutes=6)
 
     # STEP 1: Move exhausted events into the dead-letter state.
+    #
+    # An event is eligible for dead-lettering when:
+    # - It has never been claimed or dispatched.
+    # - Its claim expired before successful dispatch.
+    # - Its last successful dispatch is older than the lease.
+
+    eligible_events = (
+       ( Q(
+            claimed_at__isnull=True,
+            dispatched_at__isnull=True
+        )
+        |
+        Q(
+            dispatched_at__isnull=True,
+            claimed_at__lt=lease_before
+        )
+        |
+        Q(
+            dispatched_at__lt=lease_before
+        )
+       ) & (
+           Q(processing_at__isnull=True)
+           | 
+           Q(processing_at__lt=lease_before)
+       )
+    )
+
     failed_count = (
         NotificationOutbox.objects
         .filter(
@@ -106,11 +221,7 @@ def dispatch_pending_notification_outbox(batch_size=50):
             failed_at__isnull=True,
             attempts__gte=10
         )
-        .filter(
-            Q(claimed_at__isnull=True, dispatched_at__isnull=True) |
-            Q(claimed_at__lt=lease_before) |
-            Q(claimed_at__isnull=True, dispatched_at__lt=lease_before)
-        )
+        .filter(eligible_events)
         .update(
             failed_at=timezone.now(),
             last_error=(
@@ -126,30 +237,27 @@ def dispatch_pending_notification_outbox(batch_size=50):
             failed_count
         )
 
-    # STEP 2: Find events whose claim has expired or which
-    # have never been dispatched
+    # STEP 2: Find events eligible for dispatch.
 
     pending_ids = list(
         NotificationOutbox.objects
         .filter(
             completed_at__isnull=True,
             failed_at__isnull=True,
-            attempts_lt=10
+            attempts__lt=10
         )
-        .filter(
-            Q(claimed_at__isnull=True, dispatched_at__isnull=True) |
-            Q(claimed_at__lt=lease_before) | 
-            Q(claimed_at__isnull=True, dispatched_at__lt=lease_before)
-        )
-        .order_by("created_at")
+        .filter(eligible_events)
+        .order_by("created_at", "id")
         .values_list("id", flat=True)[:batch_size]
     )
 
     dispatched_count = 0
 
-    # STEP 3: Claim and dispatch eligible events
+    # STEP 3: Claim each event inside a short transaction.
 
     for outbox_id in pending_ids:
+
+        claimed_outbox = None
 
         with transaction.atomic():
 
@@ -163,80 +271,100 @@ def dispatch_pending_notification_outbox(batch_size=50):
                         failed_at__isnull=True
                     )
                 )
-            
-            except Notification.DoesNotExist:
+
+            except NotificationOutbox.DoesNotExist:
                 continue
 
-            # recheck eligibility after obtaining the row lock.
+            # Recheck eligibility after acquiring the row lock.
 
-            
-
-            if (
-                outbox.claimed_at is not None
-                and outbox.claimed_at_at >= lease_before
-            ):
-                continue
 
             if (
-                outbox.claimed_at is None
+                outbox.dispatched_at is not None
                 and outbox.dispatched_at >= lease_before
             ):
                 continue
 
+            if (
+                outbox.dispatched_at is None
+                and outbox.claimed_at is not None
+                and outbox.claimed_at >= lease_before
+            ):
+                continue
+
+            if (
+                outbox.processing_at is not None
+                and outbox.processing_at >= lease_before
+            ):
+                continue
 
             if outbox.attempts >= 10:
                 continue
 
-
-            # step 4: Acquire a temporary claim
+            # Acquire the claim.
 
             claimed_time = timezone.now()
 
             outbox.claimed_at = claimed_time
             outbox.attempts += 1
 
-            outbox.save(update_fields=[
-                "claimed_at",
-                "attempts"
-            ])
+            outbox.save(
+                update_fields=[
+                    "claimed_at",
+                    "attempts"
+                ]
+            )
 
-            # step 5: Dispatch the celery task.
+            # Preserve task arguments before leaving
+            # the transaction.
 
-            try:
-                create_message_notifications.delay(
-                    outbox.message_id,
-                    outbox.recipient_ids,
-                    outbox.id
-                )
+            claimed_outbox = {
+                "id": outbox.id,
+                "message_id": outbox.message_id,
+                "recipient_ids": outbox.recipient_ids,
+            }
 
-            except Exception as error:
-                outbox.last_error = str(error)[:2000]
+        # STEP 4: Dispatch AFTER the transaction commits.
+        #
+        # Redis communication must not happen while holding
+        # the database row lock.
 
-                outbox.save(update_fields=[
-                    "last_error"
-                ])
+        try:
 
-                logger.exception(
-                    "Failed to dispatch outbox event %s",
-                    outbox.id
-                )
+            create_message_notifications.delay(
+                claimed_outbox["message_id"],
+                claimed_outbox["recipient_ids"],
+                claimed_outbox["id"]
+            )
 
-            else:
+        except Exception as error:
 
-                outbox.dispatched_at = claimed_time
-                
-                outbox.last_error = ""
+            NotificationOutbox.objects.filter(
+                id=claimed_outbox["id"]
+            ).update(
+                last_error=str(error)[:2000]
+            )
 
-                outbox.save(update_fields=[
-                    "dispatched_at",
-                    "last_error"
-                ])
+            logger.exception(
+                "Failed to dispatch outbox event %s",
+                claimed_outbox["id"]
+            )
 
-                dispatched_count += 1
+        else:
 
-                logger.info(
-                    "Outbox event %s dispatched successfully",
-                    outbox.id
-                )
+            # Record the actual successful submission time.
+
+            NotificationOutbox.objects.filter(
+                id=claimed_outbox["id"]
+            ).update(
+                dispatched_at=timezone.now(),
+                last_error=""
+            )
+
+            dispatched_count += 1
+
+            logger.info(
+                "Outbox event %s dispatched successfully",
+                claimed_outbox["id"]
+            )
 
     return dispatched_count

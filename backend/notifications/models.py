@@ -90,6 +90,11 @@ class NotificationOutbox(models.Model):
         blank=True
     )
 
+    processing_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
     claimed_at = models.DateTimeField(
         null=True,
         blank=True

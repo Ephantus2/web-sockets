@@ -1,12 +1,10 @@
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
-from config.settings import CHANNEL_LAYERS
 from chat.models import Conversation, Message
 from notifications.models import Notification, NotificationOutbox
 from notifications.tasks import create_message_notifications, dispatch_pending_notification_outbox
 
-from unittest.mock import patch
-from notifications.tasks import dispatch_pending_notification_outbox
+from unittest.mock import patch, Mock
 
 from datetime import timedelta
 from django.utils import timezone
@@ -74,7 +72,29 @@ class NotificationOutboxTests(TestCase):
         self.assertIsNotNone(self.outbox.completed_at)
         self.assertIsNone(self.outbox.failed_at)
 
-    def test_duplicate_task_does_not_create_duplicate_notifications(self):
+    @patch("notifications.tasks.get_channel_layer")
+    @patch("notifications.tasks.async_to_sync")
+    def test_duplicate_task_does_not_create_duplicate_notifications(
+        self,
+        mock_async_to_sync,
+        mock_get_channel_layer
+        ):
+
+        # Mock the websocket channel layer.
+
+        mock_channel_layer = Mock()
+        mock_group_send = Mock()
+
+        mock_channel_layer.group_send = mock_group_send
+
+        mock_get_channel_layer.return_value = mock_channel_layer
+
+        # Return the mocked group_send function instead of
+        # converting it into real asynchronous function
+
+        mock_async_to_sync.side_effect = lambda function: function
+
+
         #first execution
         create_message_notifications(
             self.message.id,
@@ -82,7 +102,7 @@ class NotificationOutboxTests(TestCase):
             self.outbox.id
         )
 
-        # second execution with the same message
+        # second execution with the same message and outbox 
 
         create_message_notifications(
             self.message.id,
@@ -90,12 +110,116 @@ class NotificationOutboxTests(TestCase):
             self.outbox.id
         )
 
+        # only one datbase notification  should exist
+
         notification_count = Notification.objects.filter(
             recipient=self.bob,
             source_message=self.message
         ).count()
 
         self.assertEqual(notification_count, 1)
+
+        # The completed outbox event should only have been broadcast once.
+
+        self.assertEqual(mock_group_send.call_count, 1)
+
+        # The outbox must be completed.
+
+        self.outbox.refresh_from_db()
+
+        self.assertIsNotNone(self.outbox.completed_at)
+
+    def test_worker_skips_recently_processing_event(self):
+        # Simulate another worker currently processing this event.
+
+        self.outbox.processing_at = timezone.now()
+
+        self.outbox.save(
+            update_fields=["processing_at"]
+        )
+
+        # Attempt to execute the same task from another worker.
+
+        result = create_message_notifications(
+            self.message.id,
+            [self.bob.id],
+            self.outbox.id
+        )
+
+        # The second worker must exit without processing.
+        self.assertEqual(result, 0)
+
+        # No notification should have been created
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.bob,
+                source_message=self.message
+            ).exists()
+        )
+
+        self.assertIsNotNone(self.outbox.processing_at)
+
+        self.assertIsNone(self.outbox.completed_at)
+
+    @patch("notifications.tasks.get_channel_layer")
+    @patch("notifications.tasks.async_to_sync")
+    def test_worker_recovers_expired_procession_lease(
+        self,
+        mock_async_to_sync,
+        mock_get_channel_layer
+    ):
+        # Simulate a worker that crashed seven minutes ago
+
+        self.outbox.processing_at = (
+            timezone.now() - timedelta(minutes=7)
+        )
+
+        self.outbox.save(
+            update_fields=["processing_at"]
+        )
+
+        # Mock the websocket channel layer.
+
+        mock_channel_layer = Mock()
+
+        mock_get_channel_layer.return_value = mock_channel_layer
+
+        mock_send = Mock()
+
+        mock_async_to_sync.return_value = mock_send
+
+        # Execute the task again
+
+        result = create_message_notifications(
+            self.message.id,
+            [self.bob.id],
+            self.outbox.id
+        )
+
+        self.assertEqual(result, 1)
+
+        # Exactly one notification should exist.
+
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.bob,
+                source_message=self.message
+            ).count(),
+            1
+        )
+
+        # The recovered event must be completed.
+
+        self.outbox.refresh_from_db()
+
+        self.assertIsNotNone(self.outbox.completed_at)
+        self.assertIsNone(self.outbox.processing_at)
+        self.assertIsNone(self.outbox.failed_at)
+
+        # One Websocket event should have been sent.
+
+        self.assertEqual(mock_send.call_count, 1)
 
     @patch(
         "notifications.tasks.create_message_notifications.delay"
@@ -145,12 +269,12 @@ class NotificationOutboxTests(TestCase):
         #simulate an event that has exhausted all attempts.
 
         self.outbox.attempts = 10
-        self.outbox.dispatched_at = (
-            timezone.now() - timedelta(minutes=3)
+        self.outbox.claimed_at = (
+            timezone.now() - timedelta(minutes=7)
         )
 
         self.outbox.save(
-            update_fields=["attempts", "dispatched_at"]
+            update_fields=["attempts", "claimed_at"]
         )
 
         result = dispatch_pending_notification_outbox()
@@ -220,13 +344,14 @@ class NotificationOutboxTests(TestCase):
         # simulate a task dispatched three minutes age
 
         self.outbox.dispatched_at = (
-            timezone.now() - timedelta(minutes=3)
+            timezone.now() - timedelta(minutes=7)
         )
+        self.outbox.claimed_at = timezone.now() - timedelta(minutes=7)
 
         self.outbox.attempts = 1
 
         self.outbox.save(
-            update_fields=["dispatched_at", "attempts"]
+            update_fields=["dispatched_at", "claimed_at", "attempts"]
         )
 
         result = dispatch_pending_notification_outbox()
@@ -267,3 +392,349 @@ class NotificationOutboxTests(TestCase):
 
         self.assertIsNone(self.outbox.completed_at)
         self.assertIsNone(self.outbox.failed_at)
+
+
+    @patch("notifications.tasks.create_message_notifications.delay")
+    def test_recently_claimed_event_is_not_dispatched_again(self, mock_delay):
+        self.outbox.claimed_at = timezone.now()
+        self.outbox.attempts = 1
+
+        self.outbox.save(
+            update_fields = ["claimed_at", "attempts"]
+        )
+
+        result = dispatch_pending_notification_outbox()
+
+        self.assertEqual(result, 0)
+        mock_delay.assert_not_called()
+
+        self.outbox.refresh_from_db()
+        self.assertEqual(self.outbox.attempts, 1)
+        self.assertIsNotNone(self.outbox.claimed_at)
+
+
+    @patch("notifications.tasks.create_message_notifications.delay")
+    def test_expired_claim_is_recovered(self, mock_delay):
+        self.outbox.claimed_at = (
+            timezone.now() - timedelta(minutes=7)
+        )
+
+        self.outbox.attempts = 1
+
+        self.outbox.save(
+            update_fields=["claimed_at", "attempts"]
+        )
+
+        result = dispatch_pending_notification_outbox()
+        self.assertEqual(result, 1)
+
+        mock_delay.assert_called_once_with(
+            self.message.id,
+            [self.bob.id],
+            self.outbox.id
+        )
+
+        self.outbox.refresh_from_db()
+
+        self.assertEqual(self.outbox.attempts, 2)
+        self.assertIsNotNone(self.outbox.claimed_at)
+        self.assertIsNotNone(self.outbox.dispatched_at)
+        self.assertIsNone(self.outbox.failed_at)
+
+    @patch("notifications.tasks.get_channel_layer")
+    @patch("notifications.tasks.async_to_sync")
+    def test_failed_delivery_can_be_retried_successfully(
+        self,
+        mock_async_to_sync,
+        mock_get_channel_layer
+    ):
+        # Simulate an available Channel layer.
+        mock_channel_layer = Mock()
+
+        mock_get_channel_layer.return_value = mock_channel_layer
+
+        # First websocket delivery fails
+
+        mock_send = Mock(
+            side_effect=RuntimeError("Temporary WebSocket failure")
+        )
+
+        mock_async_to_sync.return_value = mock_send
+
+        with self.assertRaises(RuntimeError):
+            create_message_notifications(
+                self.message.id,
+                [self.bob.id],
+                self.outbox.id
+            )
+
+        # The notification record was created despite delivery failure
+
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.bob,
+                source_message=self.message
+            ).count(),
+            1
+        )
+
+        self.outbox.refresh_from_db()
+
+        # Failed delivery must not complete the outbox.
+
+        self.assertIsNone(self.outbox.completed_at)
+
+        self.assertIsNone(self.outbox.processing_at)
+        self.assertIn(
+            "Temporary WebSocket failure",
+            self.outbox.last_error
+        )
+
+        # Allow the next delivery attempt to succeed
+
+        mock_send.side_effect = None
+
+        result = create_message_notifications(
+            self.message.id,
+            [self.bob.id],
+            self.outbox.id
+        )
+
+        self.assertEqual(result, 1)
+
+        # No duplicate notification records
+
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.bob,
+                source_message=self.message
+            ).count(),
+            1
+        )
+
+        # The successful retry completes the outbox.
+
+        self.outbox.refresh_from_db()
+
+        self.assertIsNotNone(self.outbox.completed_at)
+        self.assertIsNone(self.outbox.failed_at)
+        self.assertEqual(mock_send.call_count, 2)
+
+    @patch("notifications.tasks.create_message_notifications.delay")
+    def test_dispatcher_recovers_crashed_worker_event(self, mock_delay):
+        stale_time = timezone.now() - timedelta(minutes=7)
+
+        self.outbox.claimed_at = stale_time
+        self.outbox.dispatches_at = stale_time
+        self.outbox.processing_at = stale_time
+        self.outbox.attempts = 1
+
+        self.outbox.save(
+            update_fields = [
+                "claimed_at",
+                "dispatched_at",
+                "processing_at",
+                "attempts"
+            ]
+        )
+
+        dispatched_count = dispatch_pending_notification_outbox()
+
+        self.outbox.refresh_from_db()
+        self.assertEqual(dispatched_count, 1)
+        self.assertEqual(mock_delay.call_count, 1)
+        self.assertEqual(self.outbox.attempts, 2)
+        self.assertIsNotNone(self.outbox.dispatched_at)
+
+        self.assertEqual(self.outbox.processing_at, stale_time)
+
+        self.assertIsNone(self.outbox.completed_at)
+        self.assertIsNone(self.outbox.failed_at)
+
+    @patch("notifications.tasks.get_channel_layer")
+    @patch("notifications.tasks.async_to_sync")
+    def test_partial_websocket_delivery_is_retried_without_duplicate_notifications(
+        self,
+        mock_async_to_sync,
+        mock_get_channel_layer
+    ):
+        # create a third user so the event has two receipients
+
+        Charlie = get_user_model().objects.create_user(
+            username="charlie",
+            password="password123"
+        )
+
+        self.outbox.recipient_ids = [
+            self.bob.id,
+            Charlie.id
+        ]
+
+        self.outbox.save(
+            update_fields = ["recipient_ids"]
+        )
+
+        mock_get_channel_layer.return_value = Mock()
+
+        mock_send = Mock()
+
+        # First receipient receives the event.
+        # Second recipient's first delivery fails
+        # both receipients receives the retry.
+
+        mock_send.side_effect = [
+            None,
+            RuntimeError("Simulated WebSocket failure"),
+            None,
+            None
+        ]
+
+        mock_async_to_sync.return_value = mock_send
+
+        # First Attempt
+
+        with self.assertRaises(RuntimeError):
+            create_message_notifications(
+                self.message.id,
+                self.outbox.recipient_ids,
+                self.outbox.id
+            )
+
+        self.outbox.refresh_from_db()
+
+        self.assertIsNone(self.outbox.completed_at)
+
+        self.assertIsNone(self.outbox.processing_at)
+
+        self.assertEqual(
+            Notification.objects.count(), 2
+        )
+
+        self.assertEqual(
+            mock_send.call_count, 2
+        )
+
+        # SECOND ATTEMPT
+
+        create_message_notifications(
+            self.message.id,
+            self.outbox.recipient_ids,
+            self.outbox.id
+        )
+
+        self.outbox.refresh_from_db()
+
+        # Both notifications records must remain unique
+
+        self.assertEqual(Notification.objects.count(), 2)
+
+        # Bothe recipients are attempted again
+
+        self.assertEqual(
+            mock_send.call_count,
+            4
+        )
+
+        # the event should eventually complete
+
+        self.assertIsNotNone(
+            self.outbox.completed_at
+        )
+
+        self.assertIsNone(
+            self.outbox.processing_at
+        )
+
+        self.assertEqual(
+            self.outbox.last_error,
+            ""
+        )
+
+    @patch("notifications.tasks.create_message_notifications.delay")
+    def test_dispatcher_skips_event_with_active_processing_lease(
+        self,
+        mock_delay
+    ):
+        stale_time = timezone.now() - timedelta(minutes=7)
+        active_processing_time = timezone.now()
+
+        self.outbox.claimed_at = stale_time
+        self.outbox.dispatched_at = stale_time
+        self.outbox.processing_at = active_processing_time
+        self.outbox.attempts = 1
+
+        self.outbox.save(
+            update_fields = [
+                "claimed_at",
+                "dispatched_at",
+                "processing_at",
+                "attempts"
+            ]
+        )
+
+        dispatched_count = dispatch_pending_notification_outbox()
+        self.outbox.refresh_from_db()
+
+        # The dispatcher must not enqueue another task.
+
+        self.assertEqual(dispatched_count, 0)
+        mock_delay.assert_not_called()
+
+        # Dispatch attempts must not increase
+
+        self.assertEqual(self.outbox.attempts, 1)
+
+        # The active worker's lease must remain untouched.
+
+        self.assertEqual(
+            self.outbox.processing_at,
+            active_processing_time
+        )
+
+        self.assertIsNone(self.outbox.completed_at)
+        self.assertIsNone(self.outbox.failed_at)
+
+    @patch("notifications.tasks.create_message_notifications.delay")
+    def test_active_processing_event_is_not_dead_lettered(
+        self,
+        mock_delay
+    ):
+        stale_time = timezone.now() - timedelta(minutes=7)
+        active_processing_time = timezone.now()
+        self.outbox.claimed_at = stale_time
+        self.outbox.dispatched_at = stale_time
+        self.outbox.processing_at = active_processing_time
+        self.outbox.attempts = 10
+
+        self.outbox.save(
+            update_fields=[
+                "claimed_at",
+                "dispatched_at",
+                "processing_at",
+                "attempts"
+            ]
+        )
+
+        dispatch_pending_notification_outbox()
+
+        self.outbox.refresh_from_db()
+
+        # The active worker's event must not be marked failed.
+
+        self.assertIsNone(self.outbox.failed_at)
+
+        # The active processing lease must remain intact
+
+        self.assertEqual(
+            self.outbox.processing_at,
+            active_processing_time
+        )
+
+        # The dispatcher must not submit another task.
+
+        mock_delay.assert_not_called()
+
+        # No new attempt should be counted
+
+        self.assertEqual(self.outbox.attempts, 10)
+        self.assertIsNone(self.outbox.completed_at)

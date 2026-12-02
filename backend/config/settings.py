@@ -261,7 +261,36 @@ CELERY_TASK_SERIALIZER = "json"
 
 CELERY_RESULT_SERIALIZER = "json"
 
+# Redis broker visibility timeout.
+# Keep unacknowledged tasks reserved long enough
+# to cover the maximum task execution time.
+
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "visibility_timeout": 3600
+}
+
+CELERY_RESULT_BACKEND_TRANSPORT_OPTIONS = {
+    "visibility_timeout": 3600
+}
+
+CELERY_VISIBILITY_TIMEOUT = 3600
+
 CELERY_TIMEZONE = "Africa/Nairobi"
+
+# Maximum time a task is allowed to execute.
+
+CELERY_TASK_SOFT_TIME_LIMIT = 240
+CELERY_TASK_TIME_LIMIT = 300
+
+# acknowledge tasks only after successful execution.
+CELERY_TASK_ACKS_LATE = True
+
+# Avoid reserving too many tasks ahead of execution.
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+
+# Reject and requeue tasks if a worker unexpectedly exits.
+
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
 
 CELERY_BEAT_SCHEDULE = {
     "dispatch-pending-notifications-every-minute": {

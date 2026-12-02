@@ -1082,7 +1082,7 @@ console.log("Search results:", response.results);
           {messages.map((message) => {
             const isOwnMessage = message.sender === user?.username;
 
-            const isRead = readMessageIds.includes(message.id);
+            const isRead = isOwnMessage && readMessageIds.includes(message.id)
 
             return (
               <div

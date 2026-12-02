@@ -1218,44 +1218,72 @@ def sanitize_attachment_filename(filename):
 
 
 class LinkMetadataParser(HTMLParser):
-
     def __init__(self):
         super().__init__()
 
         # Final metadata consumed by fetch_link_metadata
+
         self.title = ""
         self.description = ""
         self.image = ""
+        self.site_name = ""
 
-        # Invalid metadata candidates
+        # Title candidates
+
         self.og_title = ""
         self.twitter_title = ""
         self.html_title = ""
+
+        # Description candidates
 
         self.og_description = ""
         self.twitter_description = ""
         self.html_description = ""
 
+        # Image candidates
         self.og_image = ""
+        self.og_secure_image = ""
         self.twitter_image = ""
+        self.html_image = ""
+
+        # site name candidates
+        self.og_site_name = ""
+        self.twitter_site = ""
+        self.application_name = ""
 
         # HTML title tracking
         self.in_title = False
         self.title_found = False
 
-    def handle_starttag(self, tag, attrs):
+    @staticmethod
+    def clean(value):
+        """Normalize whitespace in extracted metadata."""
 
+        return " ".join(value.split()) if value else ""
+
+    def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
 
-        # Extract HTml title as fallbackk
+        # Capture the HTML title as a fallback.
 
-        if tag == "title" and not self.title_found:
+        if tag == "title" and  not self.title_found:
             self.in_title = True
+
+        # Support the standard HTML image_src link fallback.
+
+        if tag == "link":
+            rel = attributes.get("rel", "").lower().split()
+
+            if "image_src" in rel and not self.html_image:
+                self.html_image = attributes.get("href", "").strip()
+
+            self.update_metadata()
+            return
 
         if tag != "meta":
             return
 
-        # Meta attributes can use either property or name
+        # Metadata can use either property or name.
 
         property_name = (
             attributes.get("property")
@@ -1263,16 +1291,12 @@ class LinkMetadataParser(HTMLParser):
             or ""
         ).lower().strip()
 
-        content = attributes.get(
-            "content",
-            ""
-        ).strip()
+        content = self.clean(attributes.get("content", ""))
 
         if not content:
             return
 
         # Open Graph metadata
-
         if property_name == "og:title":
             if not self.og_title:
                 self.og_title = content
@@ -1285,7 +1309,15 @@ class LinkMetadataParser(HTMLParser):
             if not self.og_image:
                 self.og_image = content
 
-        # Twitter Card metadata
+        elif property_name == "og:image:secure_url":
+            if not self.og_secure_image:
+                self.og_secure_image = content
+
+        elif property_name == "og:site_name":
+            if not self.og_site_name:
+                self.og_site_name = content
+
+        # Twitter cart metadata
 
         elif property_name == "twitter:title":
             if not self.twitter_title:
@@ -1294,7 +1326,6 @@ class LinkMetadataParser(HTMLParser):
         elif property_name == "twitter:description":
             if not self.twitter_description:
                 self.twitter_description = content
-
         elif property_name in {
             "twitter:image",
             "twitter:image:src"
@@ -1302,24 +1333,35 @@ class LinkMetadataParser(HTMLParser):
             if not self.twitter_image:
                 self.twitter_image = content
 
+        elif property_name == "twitter:site":
+            if not self.twitter_site:
+                self.twitter_site = content
+
+        # Standard HTML metadata
+
         elif property_name == "description":
             if not self.html_description:
                 self.html_description = content
 
+        elif property_name == "application-name":
+            if not self.application_name:
+                self.application_name = content
+
+        elif property_name == "image":
+            if not self.html_image:
+                self.html_image = content
+
         self.update_metadata()
 
     def handle_data(self, data):
-
         if self.in_title:
             self.html_title += data
 
     def handle_endtag(self, tag):
-
         if tag == "title" and self.in_title:
-
             self.in_title = False
             self.title_found = True
-
+            self.html_title = self.clean(self.html_title)
             self.update_metadata()
 
     def update_metadata(self):
@@ -1342,11 +1384,22 @@ class LinkMetadataParser(HTMLParser):
         )
 
         # Image priority:
-        # Open Graph > Twitter
+        # Open Graph > secure open Graph URL > Twitter > HTML
 
         self.image = (
             self.og_image
+            or self.og_secure_image
             or self.twitter_image
+            or self.html_image
+        )
+
+        # Site name priority:
+        # Open Graph > Twitter > application-name
+
+        self.site_name = (
+            self.og_site_name
+            or self.twitter_site
+            or self.application_name
         )
     
 
@@ -1397,34 +1450,39 @@ def resolve_safe_preview_ip(url):
         if not addresses:
             return None
 
-        resolved_ips = set()
+        resolved_ips = []
+        seen_ips = set()
 
         for address in addresses:
-
             ip = address[4][0]
 
             try:
                 ip_obj = ipaddress.ip_address(ip)
+
             except ValueError:
                 return None
 
-            # Reject privete, loopback, reserved,
-            #link-local and other non-gloal IPs
+            # Reject private, loopback, reserved, link-local,
+            # and other non-global IP addresses.
 
             if not ip_obj.is_global:
                 return None
 
-            resolved_ips.add(ip)
+            # Keep unique IPs while preserving DNS result order.
 
+            if ip not in seen_ips:
+                seen_ips.add(ip)
+                resolved_ips.append(ip)
 
-        # only proceed if all resolved IOs are public
+            # All resolved IPs have been validated as public.
+            # Pin the connection to the first validated address.
 
-        if len(resolved_ips) != 1:
-            return None
+            if not resolved_ips:
+                return None
 
-        return resolved_ips.pop()
-    
-    except (ValueError, socket.gaierror, OSError):
+            return resolved_ips[0]
+
+    except (ValueError, socket.socket.gaierror, OSError):
         return None
 
 class PinnedHTTPConnection(http.client.HTTPConnection):
@@ -1603,17 +1661,30 @@ def fetch_link_metadata(url, validated_ip):
         parser = LinkMetadataParser()
         parser.feed(html)
 
+        # Resolve the image URL relative to the page URL
+
+        image_url = resolve_preview_image_url(
+            url,
+            parser.image
+        )
+
+        # Use metadata site name, falling back to the hostname.
+
+        site_name = parser.site_name
+
+        if not site_name and hostname:
+            site_name = hostname.removeprefix("www.")
+
         return {
-            "title": parser.title.strip()[:300]
+            "title": parser.title[:300]
             if parser.title else None,
 
-            "description": parser.description.strip()[:500]
+            "description": parser.description[:500]
             if parser.description else None,
 
-            "image": resolve_preview_image_url(
-                url,
-                parser.image
-            ),
+            "image": image_url,
+
+            "site_name": site_name[:200] if site_name else None,
         }
 
     finally:

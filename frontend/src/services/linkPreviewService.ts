@@ -4,6 +4,7 @@ export interface LinkMetadata {
     title: string | null;
     description: string | null;
     image: string | null;
+    site_name: string | null;
 }
 
 const linkPreviewService = {

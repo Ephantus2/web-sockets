@@ -49,7 +49,6 @@ function MessageComposer({
         }
 
         setPreviewData(null);
-        setPreviewData(null);
         setPreviewLoading(true)
 
         const controller = new AbortController();
@@ -66,6 +65,16 @@ function MessageComposer({
             } catch (error) {
                 if (!controller.signal.aborted) {
                     console.error("Link preview fetch failed:", error);
+                    
+                    if (
+                        typeof error === "object" && error !== null && "response" in error
+                    ) {
+                        console.error(
+                            "Backend response:",
+                            (error as { response?: {data?: unknown}}).response?.data
+                        )
+                    }
+                    
                     setPreviewError("Could not load link preview")
                 }
             } finally {
@@ -223,20 +232,29 @@ function MessageComposer({
                             )}
 
                             <div className="min-w-0">
+                                {previewData.site_name && (
+                                    <p className="mb-1 truncate text-xs font-medium
+                                    text-slate-400">
+                                        {previewData.site_name}
+                                    </p>
+                                )}
+
                                 <p className="truncate text-sm font-semibold text-white">
                                     {previewData.title || previewUrl}
                                 </p>
-
                                 {previewData.description && (
-                                    <p className="mt-1 line-clamp-3 text-xs text-slate-400">
+                                    <p className="mt-1 line-clamp-3 text-xs
+                                    text-slate-400">
                                         {previewData.description}
                                     </p>
                                 )}
-                                <a
+
+                                <a 
                                 href={previewUrl ?? "#"}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="mt-1 block truncate text-xs text-blue-400 hover:underline"
+                                className="mt-1 block truncate text-xs
+                                text-blue-400 hover:underline"
                                 >
                                     {previewUrl}
                                 </a>

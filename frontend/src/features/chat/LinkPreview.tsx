@@ -8,15 +8,39 @@ type LinkPreviewProps = {
 //  Cache requests acress message components.
 // Repeat URLs share the same metadata request.
 
-const metadataCache = new Map<string, Promise<LinkMetadata | null>>();
+const METADATA_CACHE_TTL  = 5 * 60 * 1000; // 5 minutes
+const MAX_METADATA_CACHE_ENTRIES = 100;
+
+type CachedMetadata = {
+    promise: Promise<LinkMetadata | null>;
+    expiresAt: number;
+}
+
+const metadataCache = new Map<string, CachedMetadata>()
 
 function getCachedMetadata(
     url: string
-): Promise<LinkMetadata | null> {
-    const cachedRequest = metadataCache.get(url)
+): Promise<LinkMetadata | null>{
+    
+    const now = Date.now();
 
-    if (cachedRequest) {
-        return cachedRequest
+    const cachedEntry = metadataCache.get(url);
+
+    // Reuse metadata if the cache entry has not expired.
+
+    if (cachedEntry && cachedEntry.expiresAt > now) {
+        // Refresh its position to implement LRU eviction.
+
+        metadataCache.delete(url);
+        metadataCache.set(url, cachedEntry)
+
+        return cachedEntry.promise;
+    }
+
+    // Remove expired entries
+
+    if (cachedEntry) {
+        metadataCache.delete(url);
     }
 
     const request = linkPreviewService
@@ -27,14 +51,31 @@ function getCachedMetadata(
             error
         );
 
-        // Allow a retry later attempt if this request failed.
+        // only remove this request if it is still the
+        // current cache entry for this URL.
 
-        metadataCache.delete(url);
+        if (metadataCache.get(url)?.promise === request) {
+            metadataCache.delete(url);
+        }
 
-        return null
-    });
+        return null;
+    })
 
-    metadataCache.set(url, request);
+    metadataCache.set(url, {
+        promise: request,
+        expiresAt: now + METADATA_CACHE_TTL,
+    })
+
+    // Evict the least  recently used entry when the cache
+    // exceeds its maximum capacity
+
+    if (metadataCache.size > MAX_METADATA_CACHE_ENTRIES) {
+        const oldestUrl = metadataCache.keys().next().value;
+
+        if (oldestUrl !== undefined) {
+            metadataCache.delete(oldestUrl);
+        }
+    }
 
     return request
 }

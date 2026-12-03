@@ -39,6 +39,12 @@ class Message(models.Model):
     content = models.TextField(
         max_length=5000
     )
+
+    client_message_id = models.CharField(
+        max_length = 64,
+        null = True,
+        blank = True
+    )
     created_at = models.DateTimeField(
         auto_now_add=True
     )
@@ -113,6 +119,20 @@ class Message(models.Model):
             models.Index(
                 fields=["conversation", "created_at"],
                 name="chat_conv_created_idx"
+            )
+        ]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "conversation",
+                    "sender",
+                    "client_message_id"
+                ],
+                condition=models.Q(
+                    client_message_id__isnull=False
+                ),
+                name="chat_msg_client_id_unique"
             )
         ]
 

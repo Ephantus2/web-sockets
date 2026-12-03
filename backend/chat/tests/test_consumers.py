@@ -376,6 +376,172 @@ class ChatConsumerTests(TransactionTestCase):
 
         async_to_sync(run_test)()
 
+    @patch("chat.consumers.dispatch_pending_notification_outbox.delay")
+    @patch("chat.consumers.check_message_rate_limit", new_callable=AsyncMock)
+    def test_duplicate_client_message_id_is_idempotent(
+        self,
+        mock_rate_limit,
+        mock_notification_task
+    ):
+        # The first message is allowed.
+        # A duplicate should be acknowledged before rate limitting.
+
+        mock_rate_limit.side_effect = [
+            (True, 0),
+            (False, 7),
+        ]
+
+        token_alice = self.get_token(self.alice)
+        token_bob = self.get_token(self.bob)
+        alice_communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token_alice}",
+            headers=[
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        bob_communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token_bob}",
+            headers = [
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            alice_connected, alice_close_code = (
+                await alice_communicator.connect()
+            )
+
+            self.assertTrue(
+                alice_connected,
+                f"Alice connection rejected: {alice_close_code}"
+            )
+
+            bob_connected, bob_close_code = (
+                await bob_communicator.connect()
+            )
+
+            self.assertTrue(
+                bob_connected,
+                f"Bob connection rejected: {bob_close_code}"
+            )
+
+            # Consume connection-established events.
+
+            alice_welcome = (
+                await alice_communicator.receive_json_from()
+            )
+
+            bob_welcome = (
+                await bob_communicator.receive_json_from()
+            )
+
+            self.assertEqual(
+                alice_welcome["type"],
+                "connection_established"
+            )
+
+            self.assertEqual(
+                bob_welcome["type"],
+                "connection_established"
+            )
+
+            client_message_id = "duplicate-message-id-123"
+
+            message_payload = {
+                "message": "This message must only be saved once",
+                "client_message_id": client_message_id
+            }
+
+            # First request: create the message.
+
+            await alice_communicator.send_json_to(
+                message_payload
+            )
+
+            alice_first_response = (
+                await alice_communicator.receive_json_from()
+            )
+
+            bob_first_response = (
+                await bob_communicator.receive_json_from()
+            )
+
+            self.assertEqual(
+                alice_first_response["type"],
+                "chat_message"
+            )
+
+            self.assertEqual(
+                bob_first_response["type"],
+                "chat_message"
+            )
+
+            original_message_id = (
+                alice_first_response["message"]["id"]
+            )
+
+            self.assertEqual(
+                bob_first_response["client_message_id"],
+                client_message_id
+            )
+
+            # Retry the exact same request.
+
+            await alice_communicator.send_json_to(
+                message_payload
+            )
+
+            duplicate_response = (
+                await alice_communicator.receive_json_from()
+            )
+
+            self.assertEqual(
+                duplicate_response["type"],
+                "chat_message"
+            )
+
+            self.assertEqual(
+                duplicate_response["client_message_id"],
+                client_message_id
+            )
+
+            # the duplicate must acknowledge the original message.
+
+            self.assertEqual(
+                duplicate_response["message"]["id"],
+                original_message_id
+            )
+
+            # Bob must not receive a second broadcast.
+
+            await bob_communicator.receive_nothing(
+                timeout=0.2
+            )
+
+            # Only one message and one outbox event should exist.
+            self.assertEqual(
+                await self.message_and_outbox_counts(
+                    "This message must only be saved once"
+                ),
+                (1, 1)
+            )
+
+            # The duplicate bypassed the rate limiter.
+
+            mock_rate_limit.assert_awaited_once()
+
+            # Only the original message triggered notification dispatch.
+
+            mock_notification_task.assert_called_once()
+
+            await alice_communicator.disconnect()
+            await bob_communicator.disconnect()
+
+        async_to_sync(run_test)()
+
     def test_user_can_recover_missed_messages(self):
         first_message = Message.objects.create(
             conversation = self.conversation,

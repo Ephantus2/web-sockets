@@ -9,7 +9,7 @@ from .models import Conversation, Message, MessageRead
 from .serializers import MessageSerializer
 from django.utils import timezone
 
-from django.db import transaction
+from django.db import transaction, IntegrityError
 
 from notifications.models import NotificationOutbox
 from notifications.tasks import dispatch_pending_notification_outbox
@@ -31,64 +31,17 @@ def is_conversation_participant(conversation_id, user):
     ).exists()
 
 @database_sync_to_async
-def save_message(converation_id, user, content, reply_to_id=None):
-    with transaction.atomic():
-        conversation = get_object_or_404(
-            Conversation,
-            id=converation_id
-        )
-
-        reply_to_message = None
-
-        if reply_to_id is not None:
-            reply_to_message = Message.objects.filter(
-                id=reply_to_id,
-                conversation=conversation
-            ).select_related("sender").first()
-
-            if reply_to_message is None:
-                return {
-                    "error": "The message you are replying to does not exist in this conversation."
-                }
-
-            if reply_to_message.is_deleted:
-                return {
-                    "error": "Cannot reply to a deleted message."
-                }
-
-        message = Message.objects.create(
-            conversation=conversation,
-            sender=user,
-            content=content,
-            reply_to=reply_to_message
-        )
-
-        # update conversation activity timestamp
-
-        conversation.save(update_fields=["updated_at"])
-
-        # find everyone else in this conversation
-        recipient_ids = list(
-            conversation.participants
-            .exclude(id=user.id)
-            .values_list("id", flat=True)
-        )
-
-        if recipient_ids:
-            outbox = NotificationOutbox.objects.create(
-                message=message,
-                recipient_ids=recipient_ids
-            )
-
-            logger.info(
-                "Created outbox event %s for WebSocket message %s",
-                outbox.id,
-                message.id
-            )
-
-        message_data = {
+def save_message(
+    conversation_id,
+    user,
+    content,
+    reply_to_id=None,
+    client_message_id=None
+):
+    def build_message_data(message):
+        return {
             "id": message.id,
-            "conversation": conversation.id,
+            "conversation": message.conversation_id,
             "sender": str(message.sender),
             "content": message.content,
             "created_at": message.created_at.isoformat(),
@@ -101,11 +54,180 @@ def save_message(converation_id, user, content, reply_to_id=None):
                 message.reply_to.content
                 if message.reply_to else None
             )
-            }
-        return {
-            "message": message_data,
-            "recipient_ids": recipient_ids
         }
+
+    def get_existing_message():
+        if not client_message_id:
+            return None
+
+        return (
+            Message.objects.filter(
+                conversation_id=conversation_id,
+                sender=user,
+                client_message_id=client_message_id
+            ).select_related(
+                "conversation",
+                "sender",
+                "reply_to__sender"
+            )
+            .first()
+        )
+
+    #  Handle a previously saved message before creating anything.
+
+    existing_message = get_existing_message()
+
+    if existing_message is not None:
+        return {
+            "message": build_message_data(existing_message),
+            "recipient_ids": [],
+            "created": False
+        }
+
+    try:
+        with transaction.atomic():
+            conversation = get_object_or_404(
+                Conversation,
+                id=conversation_id
+            )
+
+            reply_to_message = None
+
+            # Validate the reply, if this message is a reply.
+            # Message creation must happen outside this condition
+            # so normal messages are also saved.
+
+            if reply_to_id is not None:
+                reply_to_message = (
+                    Message.objects.filter(
+                        id=reply_to_id,
+                        conversation=conversation
+                    )
+                    .select_related("sender")
+                    .first()
+                )
+
+                if reply_to_message is None:
+                    return {
+                        "error": (
+                            "The message you are replying to "
+                            "does not exist in this conversation."
+                        )
+                    }
+
+                if reply_to_message.is_deleted:
+                    return {
+                        "error": "Cannot reply to a deleted message."
+                    }
+
+            # Create the message whether or not it is a reply.
+
+            message = Message.objects.create(
+                conversation=conversation,
+                sender=user,
+                content=content,
+                reply_to=reply_to_message,
+                client_message_id=client_message_id
+            )
+
+            # Update conversation activity timestamp.
+
+            conversation.save(
+                update_fields=["updated_at"]
+            )
+
+            # Find the other participants.
+
+            recipient_ids = list(
+                conversation.participants
+                .exclude(id=user.id)
+                .values_list("id", flat=True)
+            )
+
+            # Create a notification outbox event only when
+            # there are recipients.
+
+            if recipient_ids:
+                outbox = NotificationOutbox.objects.create(
+                    message=message,
+                    recipient_ids=recipient_ids
+                )
+
+                logger.info(
+                    "Created outbox event %s for Websocket message %s",
+                    outbox.id,
+                    message.id
+                )
+
+            # Always return the saved message.
+            # This must not be inside if recipient_ids.
+
+            message_data = build_message_data(message)
+
+            return {
+                "message": message_data,
+                "recipient_ids": recipient_ids,
+                "created": True
+            }
+
+    except IntegrityError:
+        # Another request may have created the same message
+        #between our initial lookup and the database insert.
+
+        existing_message = get_existing_message()
+
+        if existing_message is None:
+            # This was a different database integrity failure.
+
+            raise
+
+        return {
+            "message": build_message_data(existing_message),
+            "recipient_ids": [],
+            "created": False
+        }
+
+@database_sync_to_async
+def get_existing_message_data(
+    conversation_id,
+    user,
+    client_message_id
+):
+    if not client_message_id:
+        return None
+
+    message = (
+        Message.objects.filter(
+            conversation_id=conversation_id,
+            sender=user,
+            client_message_id=client_message_id
+        )
+        .select_related(
+            "sender",
+            "reply_to__sender"
+        )
+        .first()
+    )
+
+    if message is None:
+        return None
+
+    return {
+        "id": message.id,
+        "conversation": message.conversation_id,
+        "sender": str(message.sender),
+        "content": message.content,
+        "created_at": message.created_at.isoformat(),
+        "reply_to": message.reply_to_id,
+        "reply_sender": (
+            message.reply_to.sender.username
+            if message.reply_to else None
+        ),
+        "reply_content": (
+            message.reply_to.content
+            if message.reply_to else None
+        )
+    }
 
 @database_sync_to_async
 def mark_messages_as_read(conversation_id, user):
@@ -359,8 +481,29 @@ class ChatConsumer(AsyncWebsocketConsumer):
             await self.close(code=4403)
             return
 
-        # Rate-limit actual message sends.
-        # typing, read receipts, and sync events are not limited here.
+        # Check for an already saved message before rate limiting.
+        # A retry with the same ID must recover its acknowledgement,
+        # even if the user has reached the message rate limit.
+
+        existing_message = await get_existing_message_data(
+            self.conversation_id,
+            self.user,
+            client_message_id
+        )
+
+        if existing_message is not None:
+            await self.send(
+                text_data=json.dumps({
+                    "type": "chat_message",
+                    "message": existing_message,
+                    "client_message_id": client_message_id
+                })
+            )
+
+            return 
+
+        # Rate-limit new message sends.
+        # Typing, read receipts, and sync events are not limited here.
 
         try:
             allowed, retry_after = (
@@ -399,7 +542,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
             self.conversation_id,
             self.user,
             content.strip(),
-            reply_to_id
+            reply_to_id,
+            client_message_id
         )
 
         if "error" in saved:
@@ -409,7 +553,21 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
             return
 
-        #Broadcast the saved message and its client ID
+        # A concurrent request may have created this message
+        # after our initial lookup. Acknowledge it directly.
+
+        if not saved["created"]:
+            await self.send(
+                text_data=json.dumps({
+                    "type": "chat_message",
+                    "message": saved["message"],
+                    "client_message_id": client_message_id
+                })
+            )
+
+            return
+
+        # Only newly created messages are broadcast
 
         await self.channel_layer.group_send(
             self.room_group_name,
@@ -419,6 +577,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 "client_message_id": client_message_id,
             }
         )
+
+        # only newly created messages trigger notification dispatch.
 
         if saved["recipient_ids"]:
             try:

@@ -4,7 +4,7 @@ import linkPreviewService, {type LinkMetadata} from "../../services/linkPreviewS
 
 interface ComposerServerError {
     type: "error";
-    code: string;
+    code?: string;
     message: string;
     retry_after?: number;
 }
@@ -50,52 +50,23 @@ function MessageComposer({
     const [error, setError] = useState<string | null>(null)
     const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isTypingRef = useRef(false)
-    const pendingDraftRef = useRef<string | null>(null)
+
     const [cooldownRemaining, setCooldownRemaining] = useState(0)
 
     useEffect(() => {
-        if (!serverError || serverErrorId === 0){
-            return
+        if (!serverError || serverErrorId === 0) {
+            return;
         }
 
-        const isRateLimited = serverError.code === "message_rate_limited";
+        setError(serverError.message)
 
-        const isRateLimitUnavailable = serverError.code === "rate_limit_unavailable"
-
-        if (!isRateLimited && !isRateLimitUnavailable) {
-            return
-        }
-
-        setError(serverError.message);
-
-        // Restore the nessage rejected by the server.
-
-        const pendingDraft = pendingDraftRef.current;
-
-        if (pendingDraft !== null) {
-            setContent((currentContent) => {
-                if (!currentContent.trim()) {
-                    return pendingDraft
-                }
-
-                // Preserve both the rejected message and annything the user
-                // started typing after sending it.
-
-                return `${pendingDraft}\n${currentContent}`;
-            })
-
-            pendingDraftRef.current = null;
-        }
-
-        if (isRateLimited) {
-            const retryAfter = Math.max(
-                1,
-                Math.ceil(serverError.retry_after ?? 1)
-            )
-
-            setCooldownRemaining(retryAfter)
+        if (
+            serverError.code === "message_rate_limited" && serverError.retry_after
+        ) {
+            setCooldownRemaining(serverError.retry_after);
         }
     }, [serverError, serverErrorId])
+
 
     useEffect(() => {
         if (cooldownRemaining <= 0) {
@@ -134,7 +105,7 @@ function MessageComposer({
             } catch (error) {
                 if (!controller.signal.aborted) {
                     console.error("Link preview fetch failed:", error);
-                    
+
                     if (
                         typeof error === "object" && error !== null && "response" in error
                     ) {
@@ -143,7 +114,7 @@ function MessageComposer({
                             (error as { response?: {data?: unknown}}).response?.data
                         )
                     }
-                    
+
                     setPreviewError("Could not load link preview")
                 }
             } finally {
@@ -214,27 +185,31 @@ function MessageComposer({
         setSelectedFiles((previousFiles) => previousFiles.filter((_, fileIndex) => fileIndex !== index))
     }
 
-    const handleSubmit = async (event:FormEvent<HTMLFormElement>) => {
+    const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
 
         const trimmedContent = content.trim();
-        if ((!trimmedContent && selectedFiles.length === 0) || sending || disabled || cooldownRemaining > 0) {
-            return;
+
+        if (
+            (!trimmedContent && selectedFiles.length === 0) || sending || disabled || cooldownRemaining > 0
+        ) {
+            return
         }
-        setError(null)
+
+        setError(null);
+        setSending(true);
 
         try {
-            setSending(true);
-            // keep a copy incase the server rejects the Websocket message
-
-            pendingDraftRef.current = selectedFiles.length === 0 ?  trimmedContent : null
             await onSend(trimmedContent, selectedFiles);
-            setContent("")
-            setSelectedFiles([])
 
+            // The send operation completed successfully.
+            // For text messages, this means the server acknowledged
+            // the message through the websocket
+
+            setContent("");
+            setSelectedFiles([]);
             setPreviewUrl(null)
             setPreviewData(null)
-            setPreviewError(null)
             setPreviewLoading(false)
             setPreviewDismissed(false)
             setImageFailed(false)
@@ -243,21 +218,37 @@ function MessageComposer({
 
             if (typingTimerRef.current) {
                 clearTimeout(typingTimerRef.current);
-                typingTimerRef.current = null
+
+                typingTimerRef.current = null;
+
             }
 
             if (isTypingRef.current) {
-                onTyping(false)
+                onTyping(false);
+
                 isTypingRef.current = false;
+
             }
+
         } catch (error) {
             console.error(
-                "Failed to send message:", error
+                "Failed to send message:",
+                error
             )
-            setError("Message could not be sent. Please try again")
-        }finally{
-            setSending(false)
-        }
+
+
+        setError(
+            error instanceof Error ? error.message : "Message could not be sent. Please try again."
+        )
+
+        // Do not clear content or selectedfiles here.
+        // The user's draft remains available
+
+    } finally {
+        setSending(false)
+    }
+
+
     }
 
     useEffect(() => {
@@ -296,7 +287,7 @@ function MessageComposer({
                     ) : previewData ? (
                         <div className="flex min-w-0 flex-1 flex-col gap-2">
                             {previewData.image && !imageFailed && (
-                                <img src={previewData.image} alt="" loading="lazy" 
+                                <img src={previewData.image} alt="" loading="lazy"
                                 referrerPolicy="no-referrer"
                                 onError={() => setImageFailed(true)}
                                 className="max-h-48 w-full rounded-lg object-cover"
@@ -321,7 +312,7 @@ function MessageComposer({
                                     </p>
                                 )}
 
-                                <a 
+                                <a
                                 href={previewUrl ?? "#"}
                                 target="_blank"
                                 rel="noopener noreferrer"
@@ -383,7 +374,7 @@ function MessageComposer({
              >
                 <Paperclip size={20} />
              </button>
-            <input 
+            <input
             type="text"
             value={content}
             onChange={(event) => handleTyping(event.target.value)}

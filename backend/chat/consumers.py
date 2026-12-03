@@ -261,6 +261,27 @@ class ChatConsumer(AsyncWebsocketConsumer):
             return
         message_type = data.get("type", "message")
 
+        client_message_id = data.get("client_message_id")
+
+        async def send_message_error(
+                message,
+                code=None,
+                retry_after=None
+        ):
+            response = {
+                "type": "error",
+                "message": message,
+                "client_message_id": client_message_id,
+            }
+
+            if code is not None:
+                response["code"] = code
+
+            if retry_after is not None:
+                response["retry_after"] = retry_after
+
+            await self.send(text_data=json.dumps(response))
+
         if message_type == "sync":
             last_message_id = data.get("last_message_id", 0)
 
@@ -312,25 +333,22 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 or isinstance(reply_to_id, bool)
                 or reply_to_id <= 0
             ):
-                await self.send(text_data=json.dumps({
-                    "type": "error",
-                    "message": "Invalid reply message ID"
-                }))
+                await send_message_error(
+                    "Invalid reply message ID"
+                )
 
                 return
         
         content = data.get("message", "")
         if not isinstance(content, str) or not content.strip():
-            await self.send(text_data=json.dumps({
-                "type": "error",
-                "message": "Message cannot be empty."
-            }))
+            await send_message_error(
+                "Message cannot be empty."
+            )
             return
         if len(content) > 5000:
-            await self.send(text_data=json.dumps({
-                "type": "error",
-                "message": "Message exceeds 5000 characters."
-            }))
+            await send_message_error(
+                "Message exceeds 5000 characters."
+            )
             return
         # verify membership again before saving
         is_member = await is_conversation_participant(
@@ -355,27 +373,25 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 self.user.id
             )
 
-            await self.send(text_data=json.dumps({
-                "type": "error",
-                "code": "rate_limit_unavailable",
-                "message": (
-                    "Message sending is temporarily unavailable."
+            await send_message_error(
+                (
+                    "Message sending is temporarily unavailable. "
                     "Please try again."
                 ),
-            }))
+                code = "rate_limit_unavailable",
+            )
 
             return
 
         if not allowed:
-            await self.send(text_data=json.dumps({
-                "type": "error",
-                "code": "message_rate_limited",
-                "message": (
+            await send_message_error(
+                (
                     "You're sending messages too quickly. "
                     "Please wait before sending another message."
                 ),
-                "retry_after": retry_after
-            }))
+                code = "message_rate_limited",
+                retry_after=retry_after
+            )
 
             return
 
@@ -387,19 +403,20 @@ class ChatConsumer(AsyncWebsocketConsumer):
         )
 
         if "error" in saved:
-            await self.send(text_data=json.dumps({
-                "type": "error",
-                "message": saved["error"]
-            }))
+            await send_message_error(
+                saved["error"]
+            )
 
             return
 
-        #Broadcast the message to conversation participants
+        #Broadcast the saved message and its client ID
+
         await self.channel_layer.group_send(
             self.room_group_name,
             {
                 "type": "chat_message",
-                "message": saved["message"]
+                "message": saved["message"],
+                "client_message_id": client_message_id,
             }
         )
 
@@ -460,7 +477,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
     async def chat_message(self, event):
         await self.send(text_data = json.dumps({
             "type": "chat_message",
-            "message": event["message"]
+            "message": event["message"],
+            "client_message_id": event.get("client_message_id"),
         }))
 
     async def message_edited(self, event):

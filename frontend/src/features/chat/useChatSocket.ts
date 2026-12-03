@@ -12,6 +12,7 @@ interface ConnectionMessage {
 interface IncomingMessage {
   type: "chat_message";
   message: Message;
+  client_message_id?: string | null
 }
 
 interface SyncBatchMessage {
@@ -42,6 +43,7 @@ interface ServerErrorMessage {
   code: string;
   message: string;
   retry_after?: number;
+  client_message_id?: string | null
 }
 
 type ServerEvent =
@@ -75,6 +77,12 @@ type ServerEvent =
     pinned_by: string | null;
   }
 
+interface PendingMessageAcknowledgement {
+  resolve: (message: Message) => void;
+  reject: (error: Error) => void;
+  timeout: ReturnType<typeof setTimeout>;
+}
+
 const INITIAL_RECONNECT_DELAY = 1000;
 const MAX_RECONNECT_DELAY = 30000;
 
@@ -93,6 +101,7 @@ export function useChatSocket(
   ) => void
 ) {
   const socketRef = useRef<WebSocket | null>(null);
+  const pendingMessagesRef = useRef(new Map<string, PendingMessageAcknowledgement>())
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const shouldReconnectRef = useRef(true);
@@ -109,19 +118,83 @@ export function useChatSocket(
   const serverErrorIdRef = useRef(0)
   const [serverErrorId, setServerErrorId] = useState(0)
 
-  const sendMessage = useCallback((content: string, replyTo: number | null) => {
-    const socket = socketRef.current;
+  const rejectAllPendingMessages = useCallback(
+    (reason: string) => {
+      const pendingMessages = pendingMessagesRef.current;
 
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      throw new Error("WebSocket is not connected.");
-    }
+      pendingMessages.forEach((pendingMessage) => {
+        clearTimeout(pendingMessage.timeout);
+        pendingMessage.reject(
+          new Error(reason)
+        )
+      })
 
-    socket.send(JSON.stringify({
-      type: "message",
-      message: content,
-      reply_to: replyTo
-    }));
-  }, []);
+      pendingMessages.clear();
+    },
+    []
+  )
+
+  const sendMessage = useCallback(
+    (
+      content: string,
+      replyTo: number | null
+    ): Promise<Message> => {
+      const socket = socketRef.current;
+
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        return Promise.reject(
+          new Error("WebSocket is not connected.")
+        )
+      }
+
+      const clientMessageId = crypto.randomUUID();
+
+      return new Promise<Message>((resolve, reject) =>{
+        const timeout = setTimeout(() => {
+          pendingMessagesRef.current.delete(
+            clientMessageId
+          );
+
+          reject(
+            new Error(
+              "Message acknowledgement timed out. Your draft is still available."
+            )
+          )
+        }, 15000);
+
+        pendingMessagesRef.current.set(
+          clientMessageId,
+          {
+            resolve,
+            reject,
+            timeout
+          }
+        )
+
+        try {
+          socket.send(
+            JSON.stringify({
+              type: "message",
+              message: content,
+              reply_to: replyTo,
+              client_message_id: clientMessageId,
+            })
+          )
+        } catch (error) {
+          clearTimeout(timeout);
+          pendingMessagesRef.current.delete(
+            clientMessageId
+          )
+
+          reject(
+            error instanceof Error ? error :
+            new Error("Unable to send message.")
+          )
+        }
+      })
+    },
+    []
+  )
 
   const markAsRead = useCallback(() => {
     const socket = socketRef.current;
@@ -233,14 +306,32 @@ export function useChatSocket(
           if (data.type === "error") {
             console.warn("Websocket server error:", data);
 
-            setServerError(data)
+            setServerError(data);
 
             serverErrorIdRef.current += 1;
 
             setServerErrorId(serverErrorIdRef.current);
 
-            return;
-          } 
+            if (data.client_message_id) {
+              const pendingMessage = pendingMessagesRef.current.get(
+                data.client_message_id
+              )
+
+              if (pendingMessage) {
+                clearTimeout(pendingMessage.timeout);
+
+                pendingMessagesRef.current.delete(
+                  data.client_message_id
+                );
+
+                pendingMessage.reject(
+                  new Error(data.message)
+                )
+              }
+            }
+
+            return
+          }
 
           if (data.type === "connection_established") {
             console.log(data.message);
@@ -267,8 +358,25 @@ export function useChatSocket(
           }
 
           if (data.type === "chat_message") {
-            onMessageReceived(data.message);
-            return;
+            onMessageReceived(data.message)
+
+            if (data.client_message_id) {
+              const pendingMessage = pendingMessagesRef.current.get(
+                data.client_message_id
+              )
+
+              if (pendingMessage) {
+                clearTimeout(pendingMessage.timeout)
+
+                pendingMessagesRef.current.delete(
+                  data.client_message_id
+                )
+
+                pendingMessage.resolve(data.message)
+              }
+            }
+
+            return
           }
 
           console.log("WEBSOCKET EVENT:", data)
@@ -335,6 +443,10 @@ export function useChatSocket(
       socket.onclose = (event) => {
         if (!active) return;
 
+        rejectAllPendingMessages(
+          "Connection closed before the server confirmed your messageService. Your draft is still available."
+        )
+
         setIsConnected(false);
         setTypingUsers([])
         console.log("WebSocket disconnected:", event.code);
@@ -360,6 +472,10 @@ export function useChatSocket(
       active = false;
       shouldReconnectRef.current = false;
 
+      rejectAllPendingMessages(
+          "Connection closed before the server confirmed your messageService. Your draft is still available."
+        )
+
       if (reconnectTimerRef.current !== null) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -370,7 +486,7 @@ export function useChatSocket(
 
       setIsConnected(false);
     };
-  }, [conversationId, onMessageReceived, onPinUpdated]);
+  }, [conversationId, onMessageReceived, onPinUpdated, rejectAllPendingMessages,]);
 
   return {
     isConnected,

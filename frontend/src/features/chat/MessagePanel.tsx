@@ -392,8 +392,12 @@ console.log("Search results:", response.results);
     // keep the existing Websocket flow for text-only messages.
 
     if (files.length === 0) {
-      sendMessage(content, replyingTo?.id??null);
-      return;
+      await sendMessage(
+        content,
+        replyingTo?.id ?? null
+      )
+
+      return
     }
 
     try {

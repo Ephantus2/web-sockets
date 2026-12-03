@@ -165,13 +165,21 @@ class ChatConsumerTests(TransactionTestCase):
 
             # First message should be rejected by the rate limiter.
 
+            client_message_id = "rate-limited-message-123"
+
             await communicator.send_json_to({
                 "message": "Rate limited message",
+                "client_message_id": client_message_id
             })
 
             response = await communicator.receive_json_from()
 
             self.assertEqual(response["code"], "message_rate_limited",)
+
+            self.assertEqual(
+                response["client_message_id"],
+                client_message_id
+            )
 
             self.assertEqual(response["retry_after"], 7)
 
@@ -190,13 +198,18 @@ class ChatConsumerTests(TransactionTestCase):
 
             mock_rate_limit.return_value = (True, 0)
 
+            successful_message_id = "message-after-limit-456"
+
             await communicator.send_json_to({
                 "message": "Message after rate limit",
+                "client_message_id": successful_message_id,
             })
 
             response = await communicator.receive_json_from()
 
             self.assertEqual(response["type"], "chat_message")
+
+            self.assertEqual(response["client_message_id"], successful_message_id,)
             self.assertEqual(
                 response["message"]["content"],
                 "Message after rate limit",
@@ -251,8 +264,11 @@ class ChatConsumerTests(TransactionTestCase):
 
             # Redis failure must fail closed.
 
+            redis_failure_message_id = "redis-failure-message-789"
+
             await communicator.send_json_to({
                 "message": "Redis failure message",
+                "client_message_id": redis_failure_message_id
             })
 
             response = await communicator.receive_json_from()
@@ -260,6 +276,11 @@ class ChatConsumerTests(TransactionTestCase):
             self.assertEqual(
                 response["code"],
                 "rate_limit_unavailable",
+            )
+
+            self.assertEqual(
+                response["client_message_id"],
+                redis_failure_message_id,
             )
 
             self.assertEqual(
@@ -273,13 +294,20 @@ class ChatConsumerTests(TransactionTestCase):
 
             # The connection should still accept a message after recovery
 
+            recovered_message_id = "message-after_redis-recovery-456"
+
             await communicator.send_json_to({
                 "message": "Message after Redis recovery",
+                "client_message_id": recovered_message_id,
             })
 
             response = await communicator.receive_json_from()
 
             self.assertEqual(response["type"], "chat_message")
+            self.assertEqual(
+                response["client_message_id"],
+                recovered_message_id,
+            )
             self.assertEqual(response["message"]["content"], "Message after Redis recovery",)
             self.assertEqual(await self.message_and_outbox_counts(
                 "Message after Redis recovery"
@@ -317,13 +345,21 @@ class ChatConsumerTests(TransactionTestCase):
                 "connection_established"
             )
 
+            client_message_id = "automated-message-123"
+
             await communicator.send_json_to({
-                "message": "Automated WebSocket test"
+                "message": "Automated WebSocket test",
+                "client_message_id": client_message_id,
             })
 
             response = await communicator.receive_json_from()
 
             self.assertEqual(response["type"], "chat_message")
+
+            self.assertEqual(
+                response["client_message_id"],
+                client_message_id
+            )
 
             self.assertEqual(
                 response["message"]["content"],

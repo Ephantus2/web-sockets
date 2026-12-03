@@ -37,12 +37,20 @@ interface TypingMessage {
   is_typing: boolean;
 }
 
+interface ServerErrorMessage {
+  type: "error";
+  code: string;
+  message: string;
+  retry_after?: number;
+}
+
 type ServerEvent =
   | ConnectionMessage
   | IncomingMessage
   | SyncBatchMessage
   | ReadReceiptMessage
   | TypingMessage
+  | ServerErrorMessage
   | {
     type: "message_edited";
     message: Message
@@ -97,6 +105,9 @@ export function useChatSocket(
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [readReceipt, setReadReceipt] = useState<ReadReceiptMessage | null>(null);
   const [typingUsers, setTypingUsers] = useState<string[]>([])
+  const [serverError, setServerError] = useState<ServerErrorMessage | null>(null)
+  const serverErrorIdRef = useRef(0)
+  const [serverErrorId, setServerErrorId] = useState(0)
 
   const sendMessage = useCallback((content: string, replyTo: number | null) => {
     const socket = socketRef.current;
@@ -218,6 +229,18 @@ export function useChatSocket(
       socket.onmessage = (event: MessageEvent<string>) => {
         try {
           const data: ServerEvent = JSON.parse(event.data);
+
+          if (data.type === "error") {
+            console.warn("Websocket server error:", data);
+
+            setServerError(data)
+
+            serverErrorIdRef.current += 1;
+
+            setServerErrorId(serverErrorIdRef.current);
+
+            return;
+          } 
 
           if (data.type === "connection_established") {
             console.log(data.message);
@@ -352,6 +375,8 @@ export function useChatSocket(
   return {
     isConnected,
     connectionError,
+    serverError,
+    serverErrorId,
     sendMessage,
     readReceipt,
     markAsRead,

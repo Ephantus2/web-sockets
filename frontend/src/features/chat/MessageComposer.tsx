@@ -2,10 +2,19 @@ import {useState, useRef,  useEffect, type FormEvent} from "react";
 import { Send, Paperclip, X } from "lucide-react";
 import linkPreviewService, {type LinkMetadata} from "../../services/linkPreviewService";
 
+interface ComposerServerError {
+    type: "error";
+    code: string;
+    message: string;
+    retry_after?: number;
+}
+
 interface MessageComposerProps {
     onSend: (content: string, files: File[]) => Promise<void>;
     onTyping: (isTyping: boolean) => void;
     disabled?: boolean;
+    serverError: ComposerServerError | null;
+    serverErrorId: number
 }
 
 
@@ -24,7 +33,9 @@ function extractUrl(text: string): string | null {
 function MessageComposer({
     onSend,
     onTyping,
-    disabled=false
+    disabled=false,
+    serverError,
+    serverErrorId
 }: MessageComposerProps) {
     const [content, setContent] = useState("");
     const [previewUrl, setPreviewUrl] = useState<string | null>(null)
@@ -39,6 +50,64 @@ function MessageComposer({
     const [error, setError] = useState<string | null>(null)
     const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isTypingRef = useRef(false)
+    const pendingDraftRef = useRef<string | null>(null)
+    const [cooldownRemaining, setCooldownRemaining] = useState(0)
+
+    useEffect(() => {
+        if (!serverError || serverErrorId === 0){
+            return
+        }
+
+        const isRateLimited = serverError.code === "message_rate_limited";
+
+        const isRateLimitUnavailable = serverError.code === "rate_limit_unavailable"
+
+        if (!isRateLimited && !isRateLimitUnavailable) {
+            return
+        }
+
+        setError(serverError.message);
+
+        // Restore the nessage rejected by the server.
+
+        const pendingDraft = pendingDraftRef.current;
+
+        if (pendingDraft !== null) {
+            setContent((currentContent) => {
+                if (!currentContent.trim()) {
+                    return pendingDraft
+                }
+
+                // Preserve both the rejected message and annything the user
+                // started typing after sending it.
+
+                return `${pendingDraft}\n${currentContent}`;
+            })
+
+            pendingDraftRef.current = null;
+        }
+
+        if (isRateLimited) {
+            const retryAfter = Math.max(
+                1,
+                Math.ceil(serverError.retry_after ?? 1)
+            )
+
+            setCooldownRemaining(retryAfter)
+        }
+    }, [serverError, serverErrorId])
+
+    useEffect(() => {
+        if (cooldownRemaining <= 0) {
+            return
+        }
+
+        const timer = setInterval(() => {
+            setCooldownRemaining((remaining) => Math.max(0, remaining - 1))
+        }, 1000);
+
+        return () => clearInterval(timer)
+    }, [cooldownRemaining])
 
     useEffect(() => {
         if (!previewUrl){
@@ -149,13 +218,16 @@ function MessageComposer({
         event.preventDefault();
 
         const trimmedContent = content.trim();
-        if ((!trimmedContent && selectedFiles.length === 0) || sending || disabled) {
+        if ((!trimmedContent && selectedFiles.length === 0) || sending || disabled || cooldownRemaining > 0) {
             return;
         }
         setError(null)
 
         try {
             setSending(true);
+            // keep a copy incase the server rejects the Websocket message
+
+            pendingDraftRef.current = selectedFiles.length === 0 ?  trimmedContent : null
             await onSend(trimmedContent, selectedFiles);
             setContent("")
             setSelectedFiles([])
@@ -323,14 +395,24 @@ function MessageComposer({
             />
             <button
             type="submit"
-            disabled={(!content.trim() && selectedFiles.length === 0) || sending || disabled}
+            disabled={(!content.trim() && selectedFiles.length === 0) || sending || disabled || cooldownRemaining > 0}
             className="flex items-center justify-center rounded-xl bg-blue-600 p-3 text-white transition hover:bg-blue-500
             disabled:cursor-not-allowed disabled:opacity-40"
 
-            title="Send message"
+            title={
+                cooldownRemaining > 0 ? `Please wait ${cooldownRemaining}s before sending` : "Send message"
+            }
             >
                 <Send size={18}/>
             </button>
+            {
+                cooldownRemaining > 0 && (
+                    <p className="w-full  text-xs text-amber-400">
+                        You're sending messages too quickly. Try again in{" "}
+                        {cooldownRemaining}s
+                    </p>
+                )
+            }
             {error && (
                 <p className="absolute bottom-20 left-4 text-xs text-red-400">
                     {error}

@@ -326,6 +326,8 @@ console.log("Search results:", response.results);
   const {
     isConnected,
     connectionError,
+    serverError,
+    serverErrorId,
     sendMessage,
     readReceipt,
     markAsRead,
@@ -1477,6 +1479,8 @@ console.log("Search results:", response.results);
         onSend={handleSendMessage}
         onTyping={sendTyping}
         disabled={!isConnected}
+        serverError={serverError}
+        serverErrorId = {serverErrorId}
       />
 
       {forwardingMessage && (

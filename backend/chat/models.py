@@ -318,3 +318,118 @@ def delete_attachment_file(sender, instance, **kwargs):
         transaction.on_commit(
             lambda: storage.delete(file_name)
         )
+
+class Poll(models.Model):
+    conversation = models.ForeignKey(
+        Conversation,
+        on_delete=models.CASCADE,
+        related_name = "polls"
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="created_polls"
+    )
+
+    question = models.CharField(
+        max_length=300
+    )
+
+    is_closed = models.BooleanField(
+        default=False
+    )
+
+    closes_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+        indexes = [
+            models.Index(
+                fields=["conversation", "-created_at"],
+                name="poll_conv_created_idx"
+            )
+        ]
+
+    def __str__(self):
+        return f"Poll: {self.question}"
+
+
+class PollOption(models.Model):
+    poll = models.ForeignKey(
+        Poll,
+        on_delete=models.CASCADE,
+        related_name="options"
+    )
+
+    text = models.CharField(
+        max_length=100
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["poll", "text"],
+                name="unique_poll_option_text"
+            )
+        ]
+
+    def __str__(self):
+        return self.text
+
+class PollVote(models.Model):
+    poll = models.ForeignKey(
+        Poll,
+        on_delete=models.CASCADE,
+        related_name="votes"
+    )
+
+    option = models.ForeignKey(
+        PollOption,
+        on_delete=models.CASCADE,
+        related_name="votes"
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="poll_votes"
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["poll", "user"],
+                name="unique_user_poll_vote"
+            )
+        ]
+
+        indexes = [
+            models.Index(
+                fields=["poll", "option"],
+                name="poll_option_vote_idx"
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.user} voted in poll {self.poll_id}"
+        )

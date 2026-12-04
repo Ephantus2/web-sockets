@@ -680,6 +680,30 @@ class ChatConsumer(AsyncWebsocketConsumer):
             })
         )
 
+    async def poll_created(self, event):
+        await self.send(
+            text_data = json.dumps({
+                "type": "poll_created",
+                "poll": event["poll"],
+            })
+        )
+
+    async def poll_updated(self, event):
+        await self.send(
+            text_data = json.dumps({
+                "type": "poll_updated",
+                "poll": event["poll"]
+            })
+        )
+
+    async def poll_closed(self, event):
+        await self.send(
+            text_data=json.dumps({
+                "type": "poll_closed",
+                "poll": event["poll"],
+            })
+        )
+
     async def disconnect(self, close_code):
         if hasattr(self, "room_group_name"):
             await self.channel_layer.group_discard(

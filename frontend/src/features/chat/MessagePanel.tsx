@@ -12,7 +12,7 @@ import {
   MoreHorizontal,
   Bookmark,
   File,
-  Download
+  Download,
 } from "lucide-react";
 
 import { useMessages } from "./useMessages";
@@ -29,6 +29,12 @@ import LinkPreview from "./LinkPreview";
 import { useAuth } from "../../context/AuthContext";
 
 import MessageReactions from "./MessageReactions";
+
+import type { Poll } from "./polls/pollTypes";
+import { pollService } from "./polls/pollService";
+import PollCard from "./polls/PollCard";
+import PollComposer from "./polls/PollComposer";
+import type { CreatePollPayload } from "./polls/pollTypes";
 interface MessagePanelProps {
   conversationId: number;
   onBack: () => void;
@@ -42,11 +48,11 @@ const formatFileSize = (bytes: number) => {
   if (bytes < 1024) return `${bytes} B`;
 
   if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024). toFixed(1) } KB`
+    return `${(bytes / 1024).toFixed(1)} KB`;
   }
 
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
 
 const MessagePanel = ({
   conversationId,
@@ -54,7 +60,7 @@ const MessagePanel = ({
   conversations,
   onOpenBookmarkedMessage,
   pendingBookmarkMessageId,
-  onClearPendingBookmark
+  onClearPendingBookmark,
 }: MessagePanelProps) => {
   const {
     messages,
@@ -89,17 +95,21 @@ const MessagePanel = ({
   const [editContent, setEditContent] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
-  const [historyMessageId, setHistoryMessageId] = useState<number | null>(null)
-  const [openActionMenuId, setOpenActionMenuId] = useState<number | null>(null)
-  const [bookmarkedMessages, setBookmarkedMessages] = useState<number[]>([])
-  const [showBookmarks, setShowBookmarks] = useState(false)
-  const [savedMessages, setSavedMessages] = useState<Message[]>([])
-  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<number | null>(null)
-  const [attachmentDownloadError, setAttachmentDownloadError] = useState<string | null>(null)
+  const [historyMessageId, setHistoryMessageId] = useState<number | null>(null);
+  const [openActionMenuId, setOpenActionMenuId] = useState<number | null>(null);
+  const [bookmarkedMessages, setBookmarkedMessages] = useState<number[]>([]);
+  const [showBookmarks, setShowBookmarks] = useState(false);
+  const [savedMessages, setSavedMessages] = useState<Message[]>([]);
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<
+    number | null
+  >(null);
+  const [attachmentDownloadError, setAttachmentDownloadError] = useState<
+    string | null
+  >(null);
   const [failedAttachment, setFailedAttachment] = useState<{
     attachmentId: number;
     filename: string;
-  } | null>(null)
+  } | null>(null);
 
   // message forwading
 
@@ -119,12 +129,18 @@ const MessagePanel = ({
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const previousScrollHeightRef = useRef<number | null>(null);
 
-  const actionMenuRef = useRef<HTMLDivElement | null>(null)
+  const actionMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<
+    number | null
+  >(null);
+
+  const [polls, setPolls] = useState<Poll[]>([])
+  const [pollIsLoading, setPollIsLoading] = useState(false)
+  const [pollError, setPollError] = useState<string | null>(null)
+  const [showPollComposer, setShowPollComposer] = useState(false)
 
   const pendingJumpMessageIdRef = useRef<number | null>(null);
-
 
   // Restore read indicators from messages loaded through the rest API.
 
@@ -148,6 +164,85 @@ const MessagePanel = ({
     ]);
   }, [messages, user]);
 
+  const handlePollUpdated = useCallback((incomingPoll: Poll) => {
+    setPolls((previousPolls) => {
+      const exists = previousPolls.some(
+        (poll) => poll.id === incomingPoll.id
+      )
+
+      if (exists) {
+        return previousPolls.map((poll) => poll.id === incomingPoll.id ? incomingPoll : poll)
+      }
+
+      return [incomingPoll, ...previousPolls];
+    })
+  }, [])
+
+  useEffect(() => {
+    let isActive = true;
+
+    const loadPolls = async () => {
+      try {
+        setPollIsLoading(true)
+        setPollError(null)
+        setPolls([])
+
+        const response = await pollService.getPolls(conversationId)
+
+        if (isActive) {
+          setPolls(response)
+        }
+      } catch (error) {
+        console.error("Failed to load polls:", error)
+
+        if (isActive) {
+          setPollError("Unable to load polls.")
+        }
+      } finally {
+        if (isActive) {
+          setPollIsLoading(false)
+        }
+      }
+    }
+
+    loadPolls()
+
+    return () => {
+      isActive = false
+    }
+  }, [conversationId])
+
+  const handleCreatePoll = async(payload: CreatePollPayload) => {
+    const createdPoll = await pollService.createPoll(
+      conversationId,
+      payload
+    )
+
+    handlePollUpdated(createdPoll)
+  }
+
+  const handleVote = async (
+    pollId: number,
+    optionId: number
+  ) => {
+    const updatedPoll = await pollService.vote(
+      conversationId,
+      pollId,
+      optionId
+    )
+
+    handlePollUpdated(updatedPoll)
+  }
+
+  const handleClosePoll = async (pollId: number) => {
+    const updatedPoll = await pollService.closePoll(
+      conversationId,
+      pollId
+    )
+
+    handlePollUpdated(updatedPoll)
+  }
+
   const handleSearch = async () => {
     const query = searchQuery.trim();
 
@@ -158,21 +253,21 @@ const MessagePanel = ({
       setSearchError(null);
 
       // Reset previous search pagination
-      setSearchResults([])
+      setSearchResults([]);
       setSearchNextUrl(null);
 
       const response = await messageService.searchMessages(
         conversationId,
         query,
         {
-          ...(searchSender ? {sender: Number(searchSender)} : {}),
-          ...(searchDateFrom ? {date_from: searchDateFrom} : {}),
-          ...(searchDateTo ? {date_to: searchDateTo} : {}),
+          ...(searchSender ? { sender: Number(searchSender) } : {}),
+          ...(searchDateFrom ? { date_from: searchDateFrom } : {}),
+          ...(searchDateTo ? { date_to: searchDateTo } : {}),
         },
       );
 
       console.log("Search API response:", response);
-console.log("Search results:", response.results);
+      console.log("Search results:", response.results);
 
       setSearchResults(response.results);
       setSearchNextUrl(response.next);
@@ -192,30 +287,30 @@ console.log("Search results:", response.results);
       setLoadingMoreSearch(true);
       setSearchError(null);
 
-      const response = await messageService.getNextSearchPage(
-        searchNextUrl
-      )
+      const response = await messageService.getNextSearchPage(searchNextUrl);
 
       setSearchResults((previousResults) => {
         // prevent duplicate messages
 
         const existingIds = new Set(
-          previousResults.map((message) => message.id)
-        )
+          previousResults.map((message) => message.id),
+        );
 
-        const newMessages = response.results.filter((message) => !existingIds.has(message.id))
+        const newMessages = response.results.filter(
+          (message) => !existingIds.has(message.id),
+        );
 
         return [...previousResults, ...newMessages];
-      })
+      });
 
-      setSearchNextUrl(response.next)
+      setSearchNextUrl(response.next);
     } catch (error) {
       console.error("Failed to load more search results:", error);
-      setSearchError("Unable to load more search results.")
+      setSearchError("Unable to load more search results.");
     } finally {
-      setLoadingMoreSearch(false)
+      setLoadingMoreSearch(false);
     }
-  }
+  };
 
   const handleJumpToMessage = async (messageId: number) => {
     const messageElement = document.getElementById(`message-${messageId}`);
@@ -225,49 +320,49 @@ console.log("Search results:", response.results);
     if (messageElement) {
       messageElement.scrollIntoView({
         behavior: "smooth",
-        block: "center"
+        block: "center",
       });
 
       setHighlightedMessageId(messageId);
 
       setTimeout(() => {
-        setHighlightedMessageId((currentId) => currentId === messageId ? null : currentId)
+        setHighlightedMessageId((currentId) =>
+          currentId === messageId ? null : currentId,
+        );
       }, 2500);
-      return
+      return;
     }
 
     // otherwise, retrieve the message from the backend.
 
-    try{
+    try {
       const message = await messageService.getMessageById(
         conversationId,
-        messageId
+        messageId,
       );
 
-      pendingJumpMessageIdRef.current = messageId
+      pendingJumpMessageIdRef.current = messageId;
 
       setMessages((previousMessages) => {
         const alreadyExists = previousMessages.some(
-          (item) => item.id === message.id
-        )
+          (item) => item.id === message.id,
+        );
 
         if (alreadyExists) {
-          return previousMessages
+          return previousMessages;
         }
 
-        return [...previousMessages, message].sort(
-          (a, b) => a.id - b.id
-        )
-      })
+        return [...previousMessages, message].sort((a, b) => a.id - b.id);
+      });
 
       // we'll handle scrolling after react renders the message.
 
-      setHighlightedMessageId(messageId)
+      setHighlightedMessageId(messageId);
     } catch (error) {
       console.error("Failed to retrieve message", error);
       setSearchError("Unable to retrieve this message");
     }
-  } 
+  };
 
   useEffect(() => {
     if (pendingBookmarkMessageId === null || loading) return;
@@ -275,12 +370,12 @@ console.log("Search results:", response.results);
     const messageId = pendingBookmarkMessageId;
 
     onClearPendingBookmark();
-    handleJumpToMessage(messageId)
+    handleJumpToMessage(messageId);
   }, [
     pendingBookmarkMessageId,
     loading,
     conversationId,
-    onClearPendingBookmark
+    onClearPendingBookmark,
   ]);
 
   // Receive messages from the websocket
@@ -289,7 +384,7 @@ console.log("Search results:", response.results);
     (message: (typeof messages)[number]) => {
       setMessages((previousMessages) => {
         //prevent duplicate messages
-        
+
         if (previousMessages.some((item) => item.id == message.id)) {
           return previousMessages;
         }
@@ -341,6 +436,7 @@ console.log("Search results:", response.results);
     markMessageDeleted,
     updateMessageReactions,
     updatePinnedMessage,
+    handlePollUpdated
   );
 
   // clear previous conversation's read statuses.
@@ -392,12 +488,9 @@ console.log("Search results:", response.results);
     // keep the existing Websocket flow for text-only messages.
 
     if (files.length === 0) {
-      await sendMessage(
-        content,
-        replyingTo?.id ?? null
-      )
+      await sendMessage(content, replyingTo?.id ?? null);
 
-      return
+      return;
     }
 
     try {
@@ -406,15 +499,12 @@ console.log("Search results:", response.results);
       const createdMessage = await messageService.sendMessage(
         conversationId,
         content,
-        replyingTo?.id ?? null
+        replyingTo?.id ?? null,
       );
 
       // Then upload the selected files using the new created message ID
 
-      await messageService.uploadAttachments(
-        createdMessage.id,
-        files
-      );
+      await messageService.uploadAttachments(createdMessage.id, files);
 
       // Reload messages so the uploaded attachments are included.
 
@@ -456,31 +546,33 @@ console.log("Search results:", response.results);
 
     const handleOutsideClick = (event: MouseEvent) => {
       if (
-        actionMenuRef.current && !actionMenuRef.current.contains(event.target as Node)
-      ){
+        actionMenuRef.current &&
+        !actionMenuRef.current.contains(event.target as Node)
+      ) {
         setOpenActionMenuId(null);
       }
-    }
+    };
 
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpenActionMenuId(null)
-      } 
-    }
+        setOpenActionMenuId(null);
+      }
+    };
 
     document.addEventListener("mousedown", handleOutsideClick);
-    document.addEventListener("keydown", handleEscape)
+    document.addEventListener("keydown", handleEscape);
 
     return () => {
       document.removeEventListener("mousedown", handleOutsideClick);
-      document.removeEventListener("keydown", handleEscape)
-    }
+      document.removeEventListener("keydown", handleEscape);
+    };
   }, [openActionMenuId]);
 
   // handle delete message
 
-  const handleDeleteMessage = async (messageId: number,
-    deleteFor: "me" | "everyone"
+  const handleDeleteMessage = async (
+    messageId: number,
+    deleteFor: "me" | "everyone",
   ) => {
     try {
       const response = await messageService.deleteMessage(
@@ -490,7 +582,9 @@ console.log("Search results:", response.results);
       );
 
       if (deleteFor === "me") {
-        setMessages((previousMessages) => previousMessages.filter((message) => message.id !== messageId),)
+        setMessages((previousMessages) =>
+          previousMessages.filter((message) => message.id !== messageId),
+        );
       } else {
         updateMessage(response as Message);
       }
@@ -501,42 +595,41 @@ console.log("Search results:", response.results);
 
   const handleDownloadAttachment = async (
     attachmentId: number,
-    filename: string
+    filename: string,
   ) => {
     try {
-      setAttachmentDownloadError(null)
-      setFailedAttachment(null)
-      setDownloadingAttachmentId(attachmentId)
+      setAttachmentDownloadError(null);
+      setFailedAttachment(null);
+      setDownloadingAttachmentId(attachmentId);
       const blob = await messageService.downloadAttachment(attachmentId);
 
-      const downloadUrl = URL.createObjectURL(blob)
+      const downloadUrl = URL.createObjectURL(blob);
 
       const link = document.createElement("a");
 
-      link.href = downloadUrl
+      link.href = downloadUrl;
       link.download = filename;
 
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link)
-      
+      document.body.removeChild(link);
+
       setTimeout(() => {
         URL.revokeObjectURL(downloadUrl);
       }, 1000);
-
-
     } catch (error) {
       console.error("Failed to download attachment:", error);
-      setAttachmentDownloadError("Unable to download this attachment. please try again.")
+      setAttachmentDownloadError(
+        "Unable to download this attachment. please try again.",
+      );
       setFailedAttachment({
         attachmentId,
         filename,
-      })
+      });
     } finally {
-      setDownloadingAttachmentId(null)
+      setDownloadingAttachmentId(null);
     }
-  }
-  
+  };
 
   const handleReact = async (messageId: number, emoji: string) => {
     try {
@@ -617,21 +710,23 @@ console.log("Search results:", response.results);
 
     if (pendingMessageId !== null) {
       const targetMessage = document.getElementById(
-        `message-${pendingMessageId}`
+        `message-${pendingMessageId}`,
       );
 
       if (targetMessage) {
         targetMessage.scrollIntoView({
           behavior: "smooth",
-          block: "center"
+          block: "center",
         });
         setHighlightedMessageId(pendingMessageId);
 
         pendingJumpMessageIdRef.current = null;
         setTimeout(() => {
-          setHighlightedMessageId((currentId) => currentId ? null : currentId)
+          setHighlightedMessageId((currentId) =>
+            currentId ? null : currentId,
+          );
         }, 2500);
-        return
+        return;
       }
     }
 
@@ -646,49 +741,52 @@ console.log("Search results:", response.results);
 
       previousScrollHeightRef.current = null;
 
-      return
+      return;
     }
 
     // otherwise, scroll to the  latest message.
 
     bottomRef.current?.scrollIntoView({
-      behavior: "smooth"
-    })
+      behavior: "smooth",
+    });
   }, [messages]);
 
   const pinnedMessage = messages.find((message) => message.is_pinned);
 
   const toggleBookmark = async (messageId: number) => {
     try {
-      if(bookmarkedMessages.includes(messageId)) {
+      if (bookmarkedMessages.includes(messageId)) {
         await messageService.removeBookmark(messageId);
 
-        setBookmarkedMessages(prev => prev.filter(id => id !== messageId))
+        setBookmarkedMessages((prev) => prev.filter((id) => id !== messageId));
       } else {
-        await messageService.bookmarkMessage(messageId)
+        await messageService.bookmarkMessage(messageId);
 
-        setBookmarkedMessages(prev => [...prev, messageId])
+        setBookmarkedMessages((prev) => [...prev, messageId]);
       }
 
-      setSavedMessages((previous) => bookmarkedMessages.includes(messageId) ? previous.filter((message) => message.id !== messageId) : previous)
+      setSavedMessages((previous) =>
+        bookmarkedMessages.includes(messageId)
+          ? previous.filter((message) => message.id !== messageId)
+          : previous,
+      );
     } catch (error) {
-      console.error("failed to update bookmark", error)
+      console.error("failed to update bookmark", error);
     }
-  }
+  };
 
   useEffect(() => {
     const fetchBookmarks = async () => {
       try {
         const bookmarks = await messageService.getBookmarkedMessages();
 
-        setBookmarkedMessages(bookmarks.map((message: Message) => message.id))
+        setBookmarkedMessages(bookmarks.map((message: Message) => message.id));
       } catch (error) {
         console.error("Failed to load bookmarks:", error);
       }
     };
-    fetchBookmarks()
-  }, [])
-
+    fetchBookmarks();
+  }, []);
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
@@ -732,11 +830,11 @@ console.log("Search results:", response.results);
               setShowSearch((previous) => !previous);
               setSearchQuery("");
               setSearchSender("");
-              setSearchDateFrom("")
-              setSearchDateTo("")
+              setSearchDateFrom("");
+              setSearchDateTo("");
               setSearchResults([]);
               setSearchError(null);
-              setHasSearched(false)
+              setHasSearched(false);
             }}
             title="Search messages"
             className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white"
@@ -745,20 +843,19 @@ console.log("Search results:", response.results);
           </button>
 
           <button
-          type="button"
-          onClick={async () => {
-            try {
-              const bookmarks = await messageService.getBookmarkedMessages()
+            type="button"
+            onClick={async () => {
+              try {
+                const bookmarks = await messageService.getBookmarkedMessages();
 
-              setSavedMessages(bookmarks)
-              setShowBookmarks(true)
-            } catch (error) {
-              console.error("Failed to fetch bookmarks:", error);
-            }
-          }}
-
-          title="Saved Messages"
-          className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                setSavedMessages(bookmarks);
+                setShowBookmarks(true);
+              } catch (error) {
+                console.error("Failed to fetch bookmarks:", error);
+              }
+            }}
+            title="Saved Messages"
+            className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white"
           >
             <Bookmark size={18} />
           </button>
@@ -774,49 +871,46 @@ console.log("Search results:", response.results);
           </button>
         </div>
       </header>
-      {
-        showBookmarks && (
+      {showBookmarks && (
         <div className="border-b border-slate-800 bg-slate-900 p-4">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-white">Saved Messages</h3>
             <button
-            type="button"
-            onClick={() => setShowBookmarks(false)}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              type="button"
+              onClick={() => setShowBookmarks(false)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
             >
-              <X size={18}/>
+              <X size={18} />
             </button>
           </div>
 
           {savedMessages.length === 0 ? (
-            <p className="text-sm text-slate-400">
-              No saved messages yet
-            </p>) :
-            (<div className="max-h-64 space-y-2 overflow-y-auto">
+            <p className="text-sm text-slate-400">No saved messages yet</p>
+          ) : (
+            <div className="max-h-64 space-y-2 overflow-y-auto">
               {savedMessages.map((message) => (
                 <button
-                key={message.id}
-                type="button"
-                onClick={() => {
-                  setShowBookmarks(false)
-                  if (message.conversation !== conversationId){
-                    onOpenBookmarkedMessage(message.conversation, message.id);
-                    return
-                  }
-                  handleJumpToMessage(message.id)
-                }}
-
-                className="block w-full rounded-lg border border-slate-700 bg-slate-800
+                  key={message.id}
+                  type="button"
+                  onClick={() => {
+                    setShowBookmarks(false);
+                    if (message.conversation !== conversationId) {
+                      onOpenBookmarkedMessage(message.conversation, message.id);
+                      return;
+                    }
+                    handleJumpToMessage(message.id);
+                  }}
+                  className="block w-full rounded-lg border border-slate-700 bg-slate-800
                 p-3 text-left hover:bg-slate-700"
-
                 >
                   <p className="text-xs text-slate-400">{message.sender}</p>
                   <p className="mt-1 text-sm text-white">{message.content}</p>
                 </button>
               ))}
-            </div>)}
-        </div>)
-      }
+            </div>
+          )}
+        </div>
+      )}
 
       {showSearch && (
         <div className="border-b border-slate-800 bg-slate-900 p-4">
@@ -849,10 +943,10 @@ console.log("Search results:", response.results);
                 setSearchQuery("");
                 setSearchSender("");
                 setSearchDateFrom("");
-                setSearchDateTo("")
+                setSearchDateTo("");
                 setSearchResults([]);
                 setSearchError(null);
-                setHasSearched(false)
+                setHasSearched(false);
               }}
               title="Close search"
               className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white"
@@ -863,19 +957,21 @@ console.log("Search results:", response.results);
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
             {/* Sender filter */}
             <div>
-              <label className="mb-1 block text-xs font-medium
-              text-slate-400">
+              <label
+                className="mb-1 block text-xs font-medium
+              text-slate-400"
+              >
                 Sender ID
               </label>
               <input
-              type="number"
-              min="1"
-              value={searchSender}
-              onChange={(event) => setSearchSender(event.target.value)}
-              placeholder="Any sender"
-              className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2
+                type="number"
+                min="1"
+                value={searchSender}
+                onChange={(event) => setSearchSender(event.target.value)}
+                placeholder="Any sender"
+                className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2
               text-sm text-white outline-none focus:border-blue-500"
-               />
+              />
             </div>
 
             {/* Start date */}
@@ -883,11 +979,11 @@ console.log("Search results:", response.results);
               <label className="mb-1 block text-xs font-medium text-slate-400">
                 From
               </label>
-              <input 
-              type="date"
-              value={searchDateFrom}
-              onChange={(event) => setSearchDateFrom(event.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-800
+              <input
+                type="date"
+                value={searchDateFrom}
+                onChange={(event) => setSearchDateFrom(event.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-800
               px-3 py-2 text-sm text-white outline-none focus:border-blue-500"
               />
             </div>
@@ -896,11 +992,11 @@ console.log("Search results:", response.results);
               <label className="mb-1 block text-xs font-medium text-slate-400">
                 To
               </label>
-              <input 
-              type="date"
-              value={searchDateTo}
-              onChange={(event) => setSearchDateTo(event.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-800
+              <input
+                type="date"
+                value={searchDateTo}
+                onChange={(event) => setSearchDateTo(event.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-800
               px-3 py-2 text-sm text-white outline-none focus:border-blue-500"
               />
             </div>
@@ -936,10 +1032,10 @@ console.log("Search results:", response.results);
             {searchResults.map((message) => (
               <div
                 key={message.id}
-                onClick={
-                  () => {
-                    setShowSearch(false)
-                    handleJumpToMessage(message.id)}}
+                onClick={() => {
+                  setShowSearch(false);
+                  handleJumpToMessage(message.id);
+                }}
                 className=" cursor-pointer rounded-lg border border-slate-700 bg-slate-800 p-3
                 transition hover:border-blue-500 hover:bg-blue-700"
               >
@@ -960,10 +1056,10 @@ console.log("Search results:", response.results);
           {searchNextUrl && (
             <div className="mt-4 flex justify-center">
               <button
-              type="button"
-              onClick={handleLoadMoreSearch}
-              disabled={loadingMoreSearch}
-              className="rounded-lg border border-slate-700 bg-slate-800
+                type="button"
+                onClick={handleLoadMoreSearch}
+                disabled={loadingMoreSearch}
+                className="rounded-lg border border-slate-700 bg-slate-800
               px-4 py-2 text-xs font-medium  text-slate-300 
               transition hover:bg-slate-700 disabled:opacity-50"
               >
@@ -1004,6 +1100,75 @@ console.log("Search results:", response.results);
           </div>
         </div>
       )}
+
+      {/* Polls */}
+
+      <section className="shrink-0 border-b border-slate-800 bg-slate-950/50">
+        <div className="flex items-center justify-between px-4 py-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-200">
+              Conversation polls
+            </h3>
+            <p className="text-xs text-slate-500">
+              Vote and see what everyone thinks.
+            </p>
+          </div>
+          <button
+          type="button"
+          onClick={() => setShowPollComposer((previous) => !previous)}
+          className="rounded-lg bg-teal-600 px-3 py-2 text-xs font-medium
+          text-white transition hover:bg-teal-700 "
+          >
+            {showPollComposer ? "Cancel" : "+ Create poll"}
+          </button>
+        </div>
+
+        {showPollComposer && (
+          <div className="px-4">
+
+            <PollComposer
+            onCreate={handleCreatePoll}
+            onCancel={() => setShowPollComposer(false)}
+             />
+
+          </div>
+        )}
+
+        {pollIsLoading && (
+          <p className="px-4 bp-3 text-xs text-slate-400">
+            Loading polls...
+          </p>
+        )}
+
+        {pollError && (
+          <p className="px-4 pb-3 text-xs text-red-400">
+            {pollError}
+          </p>
+        )}
+
+        {
+         pollIsLoading && !pollError && polls.length === 0 && (
+          <p className="max-h-72 space-y-2 overflow-y-auto px-4 pb-3">
+            No polls yet. Create one to get the conversation started.
+          </p>
+         )
+        }
+
+        {polls.length > 0 && (
+          <div className="max-h-72 space-y-2 overflw-y-auto px-4pb-3">
+            {polls.map((poll) => (
+              <PollCard
+              key={poll.id}
+              poll={poll}
+              currentUserId={user?.id ?? null}
+              onVote={handleVote}
+              onClose={handleClosePoll}
+               />
+            ))}
+          </div>
+        )}
+
+      </section>
 
       {/* Messages */}
 
@@ -1062,33 +1227,34 @@ console.log("Search results:", response.results);
               </button>
             </div>
           )}
-          {
-            attachmentDownloadError && (
-              <div className="mx-auto max-w-md rounded-lg border border-red-500/20
-              bg-red-500/10 p-3 text-center text-sm text-red-400">
-                <p>{attachmentDownloadError}</p>
+          {attachmentDownloadError && (
+            <div
+              className="mx-auto max-w-md rounded-lg border border-red-500/20
+              bg-red-500/10 p-3 text-center text-sm text-red-400"
+            >
+              <p>{attachmentDownloadError}</p>
 
-                {failedAttachment && (
-                  <button
+              {failedAttachment && (
+                <button
                   type="button"
-                  onClick={() => handleDownloadAttachment(
-                    failedAttachment.attachmentId,
-                    failedAttachment.filename
-                  )}
+                  onClick={() =>
+                    handleDownloadAttachment(
+                      failedAttachment.attachmentId,
+                      failedAttachment.filename,
+                    )
+                  }
                   className="mt-2 font-semibold text-red-300 underline
                   transition hover:text-red-200"
-                  >
-                    Retry Download
-                  </button>
-                )}
-              </div>
-
-            )
-          }
+                >
+                  Retry Download
+                </button>
+              )}
+            </div>
+          )}
           {messages.map((message) => {
             const isOwnMessage = message.sender === user?.username;
 
-            const isRead = isOwnMessage && readMessageIds.includes(message.id)
+            const isRead = isOwnMessage && readMessageIds.includes(message.id);
 
             return (
               <div
@@ -1097,7 +1263,9 @@ console.log("Search results:", response.results);
                 className={`flex w-full rounded-xl transition-all duration-500 ${
                   isOwnMessage ? "justify-end" : "justify-start"
                 } ${
-                  highlightedMessageId === message.id ? "bg-yellow-500/20 ring-2 ring-yellow-400" : ""
+                  highlightedMessageId === message.id
+                    ? "bg-yellow-500/20 ring-2 ring-yellow-400"
+                    : ""
                 }`}
               >
                 <div className="min-w-0 w-full max-w-[90%] sm:max-w-2xl">
@@ -1189,102 +1357,135 @@ console.log("Search results:", response.results);
                             }}
                             className="mb-2 block w-full max-w-full rounded-lg border-l-4 border-blue-500 bg-slate-800/80 px-3 py-2 text-left hover:bg-slate-700 transition"
                           >
-                            <p className="text-xs font-semibold text-slate-400">{message.reply_sender || "Original sender"}</p>
-                            <p className="truncate text-xs text-slate-300">{message.reply_content || "Original Message"}</p>
+                            <p className="text-xs font-semibold text-slate-400">
+                              {message.reply_sender || "Original sender"}
+                            </p>
+                            <p className="truncate text-xs text-slate-300">
+                              {message.reply_content || "Original Message"}
+                            </p>
                           </button>
                         )}
                         {message.content && (
-                          <LinkPreview  content={message.content}/>
+                          <LinkPreview content={message.content} />
                         )}
 
-                        {message.attachments && message.attachments.length > 0 && (
-                          <div className="mt-2 space-y-2">
-                            {message.attachments.map((attachment) => {
-                              const isImage = [
-                                "image/jpeg",
-                                "image/png",
-                                "image/webp",
-                              ].includes(attachment.content_type);
+                        {message.attachments &&
+                          message.attachments.length > 0 && (
+                            <div className="mt-2 space-y-2">
+                              {message.attachments.map((attachment) => {
+                                const isImage = [
+                                  "image/jpeg",
+                                  "image/png",
+                                  "image/webp",
+                                ].includes(attachment.content_type);
 
-                              const isPDF = attachment.content_type === "application/pdf"
-                              const fileExtension = attachment.original_filename.split(".").pop()?.toUpperCase() || "FILE";
-                              const fileColor = fileExtension === "PDF" ? "text-red-400 bg-red-500/10"
-                              : ["DOC", "DOCX"].includes(fileExtension) ? "text-blue-400 bg-blue-500/10" : ["XLS", "XLSX", "CSV"].includes(fileExtension) ? "text-green-400 bg-green-500/10" : "text-slate-400 bg-slate-500/10";
-                              
-                              if (isImage) {
-                                return (
-                                  <div key={attachment.id}>
+                                const isPDF =
+                                  attachment.content_type === "application/pdf";
+                                const fileExtension =
+                                  attachment.original_filename
+                                    .split(".")
+                                    .pop()
+                                    ?.toUpperCase() || "FILE";
+                                const fileColor =
+                                  fileExtension === "PDF"
+                                    ? "text-red-400 bg-red-500/10"
+                                    : ["DOC", "DOCX"].includes(fileExtension)
+                                      ? "text-blue-400 bg-blue-500/10"
+                                      : ["XLS", "XLSX", "CSV"].includes(
+                                            fileExtension,
+                                          )
+                                        ? "text-green-400 bg-green-500/10"
+                                        : "text-slate-400 bg-slate-500/10";
+
+                                if (isImage) {
+                                  return (
+                                    <div key={attachment.id}>
                                       <AttachmentImage
-                                      attachmentId={attachment.id}
-                                      filename={attachment.original_filename}
-                                     />
-                                  </div>
-                                )
-                              }
-
-                              if (isPDF) {
-                                return (
-                                  <div key={attachment.id} >
-                                    <AttachmentPDF attachmentId={attachment.id} filename={attachment.original_filename} />
-
-                                  </div>
-                                )
-                              }
-
-                              return (
-                                <button
-                                key={attachment.id}
-                                type="button"
-                                disabled={downloadingAttachmentId === attachment.id}
-                                aria-label={`Download ${attachment.original_filename}`}
-                                onClick={() => handleDownloadAttachment(attachment.id, attachment.original_filename)}
-                                className="flex w-full items-center gap-3 rounded-lg border border-slate-600 bg-slate-900/50 p-3 text-left transition hover:bg-slate-700
-                                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
-                                >
-                                  <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
-                                   text-xs font-bold transition-colors duration-200 ${fileColor}`}>
-                                    <div className="flex items-center gap-1">
-                                      <File size={14} />
-                                    {fileExtension}
+                                        attachmentId={attachment.id}
+                                        filename={attachment.original_filename}
+                                      />
                                     </div>
-                                    
-                                  </div>
-                                  <div className="min-w-0  flex-1">
-                                    <p className="min-w-0 break-all text-sm font-medium text-white">
-                                      {attachment.original_filename}
-                                    </p>
-                                    <p className="mt-1 text-xs text-slate-400">
-                                      {formatFileSize(attachment.file_size)}
-                                    </p>
-                                    <p className="mt-1 text-xs text-slate-500">
-                                      {new Date(attachment.uploaded_at).toLocaleString(
-                                        [],
-                                        {
+                                  );
+                                }
+
+                                if (isPDF) {
+                                  return (
+                                    <div key={attachment.id}>
+                                      <AttachmentPDF
+                                        attachmentId={attachment.id}
+                                        filename={attachment.original_filename}
+                                      />
+                                    </div>
+                                  );
+                                }
+
+                                return (
+                                  <button
+                                    key={attachment.id}
+                                    type="button"
+                                    disabled={
+                                      downloadingAttachmentId === attachment.id
+                                    }
+                                    aria-label={`Download ${attachment.original_filename}`}
+                                    onClick={() =>
+                                      handleDownloadAttachment(
+                                        attachment.id,
+                                        attachment.original_filename,
+                                      )
+                                    }
+                                    className="flex w-full items-center gap-3 rounded-lg border border-slate-600 bg-slate-900/50 p-3 text-left transition hover:bg-slate-700
+                                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+                                  >
+                                    <div
+                                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg
+                                   text-xs font-bold transition-colors duration-200 ${fileColor}`}
+                                    >
+                                      <div className="flex items-center gap-1">
+                                        <File size={14} />
+                                        {fileExtension}
+                                      </div>
+                                    </div>
+                                    <div className="min-w-0  flex-1">
+                                      <p className="min-w-0 break-all text-sm font-medium text-white">
+                                        {attachment.original_filename}
+                                      </p>
+                                      <p className="mt-1 text-xs text-slate-400">
+                                        {formatFileSize(attachment.file_size)}
+                                      </p>
+                                      <p className="mt-1 text-xs text-slate-500">
+                                        {new Date(
+                                          attachment.uploaded_at,
+                                        ).toLocaleString([], {
                                           dateStyle: "medium",
-                                          timeStyle: "short"
-                                        }
+                                          timeStyle: "short",
+                                        })}
+                                      </p>
+                                    </div>
+                                    <span
+                                      className="flex shrink-0 items-center gap-1 text-xs font-medium text-blue-400
+                                  transition-colors group-hover:text-blue-300"
+                                    >
+                                      {downloadingAttachmentId ===
+                                      attachment.id ? (
+                                        <>
+                                          <RefreshCw
+                                            size={14}
+                                            className="animate-spin"
+                                          />
+                                          Downloading...
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Download size={14} />
+                                          Download
+                                        </>
                                       )}
-                                    </p>
-                                  </div>
-                                  <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-blue-400
-                                  transition-colors group-hover:text-blue-300">
-                                    {downloadingAttachmentId === attachment.id ? (
-                                      <>
-                                      <RefreshCw size={14} className="animate-spin" />
-                                      Downloading...
-                                      </>
-                                    ) : (
-                                      <>
-                                      <Download size={14} />
-                                      Download
-                                      </>
-                                    )}
-                                  </span>
-                                </button>
-                              )
-                            })}
-                          </div>
-                        )}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                       </div>
 
                       <MessageReactions
@@ -1338,7 +1539,7 @@ console.log("Search results:", response.results);
                             >
                               Edit
                             </button>
-                            
+
                             <button
                               onClick={() => handleOpenForward(message)}
                               title="Forward message"
@@ -1349,57 +1550,63 @@ console.log("Search results:", response.results);
                           </>
                         )}
 
-                        <div className="relative"
-                        ref={openActionMenuId === message.id ? actionMenuRef : null}
+                        <div
+                          className="relative"
+                          ref={
+                            openActionMenuId === message.id
+                              ? actionMenuRef
+                              : null
+                          }
                         >
                           <button
-                          type="button"
-                          onClick = {() => setOpenActionMenuId((previous) => previous === message.id ? null : message.id)}
-                          title="More message actions"
-                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-700 hover:text-white"
+                            type="button"
+                            onClick={() =>
+                              setOpenActionMenuId((previous) =>
+                                previous === message.id ? null : message.id,
+                              )
+                            }
+                            title="More message actions"
+                            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-700 hover:text-white"
                           >
                             <MoreHorizontal size={18} />
-
                           </button>
-                          {
-                            openActionMenuId === message.id && (
-                              <div
-                              className="absolute right-0 bottom-full z-30 mb-2 w-44 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-xl ">
-                                <button
+                          {openActionMenuId === message.id && (
+                            <div className="absolute right-0 bottom-full z-30 mb-2 w-44 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-xl ">
+                              <button
                                 onClick={() => {
-                                  toggleBookmark(message.id)
-                                  setOpenActionMenuId(null)
+                                  toggleBookmark(message.id);
+                                  setOpenActionMenuId(null);
                                 }}
-
                                 className="w-full text-left px-3 py-2 text-sm hover:bg-gray-100
                                 dark:hover:bg-gray-700 flex items-center gap-2 text-slate-500 "
-                                >
-                                  <Pin size={15} />
-                                  {bookmarkedMessages.includes(message.id) ? "Remove Bookmark": "Bookmark Message"}
-                                </button>
-                                <button
-                              onClick={() => {handleDeleteMessage(message.id, "me")
-                                setOpenActionMenuId(null)
-                              }}
-                              className="block w-full px-3 py-2.5 text-left text-xs text-slate-200 transition hover:bg-slate-800"
-                              
-                            >
-                              Delete for me
-                            </button>
-                            {isOwnMessage && (
+                              >
+                                <Pin size={15} />
+                                {bookmarkedMessages.includes(message.id)
+                                  ? "Remove Bookmark"
+                                  : "Bookmark Message"}
+                              </button>
                               <button
-                              onClick={() => {handleDeleteMessage(message.id, "everyone")
-                                setOpenActionMenuId(null)
-                              }}
-                              className="block w-full border-t border-slate-700 px-3 py-2.5 text-left text-xs text-red-400 transition hover:bg-slate-800"
-                              
-                            >
-                              Delete for everyone
-                            </button>
-                            )}
-                              </div>
-                            )
-                          }
+                                onClick={() => {
+                                  handleDeleteMessage(message.id, "me");
+                                  setOpenActionMenuId(null);
+                                }}
+                                className="block w-full px-3 py-2.5 text-left text-xs text-slate-200 transition hover:bg-slate-800"
+                              >
+                                Delete for me
+                              </button>
+                              {isOwnMessage && (
+                                <button
+                                  onClick={() => {
+                                    handleDeleteMessage(message.id, "everyone");
+                                    setOpenActionMenuId(null);
+                                  }}
+                                  className="block w-full border-t border-slate-700 px-3 py-2.5 text-left text-xs text-red-400 transition hover:bg-slate-800"
+                                >
+                                  Delete for everyone
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -1411,16 +1618,16 @@ console.log("Search results:", response.results);
                     </span>
                     {message.is_edited && !message.is_deleted && (
                       <>
-                      <span className="text-slate-500 italic">Edited</span>
+                        <span className="text-slate-500 italic">Edited</span>
 
-                      <button
-                      type="button"
-                      onClick={() => setHistoryMessageId(message.id)}
-                      className="text-blue-400 transition hover:text-blue-300"
-                      title="View edit history"
-                      >
-                        View History
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setHistoryMessageId(message.id)}
+                          className="text-blue-400 transition hover:text-blue-300"
+                          title="View edit history"
+                        >
+                          View History
+                        </button>
                       </>
                     )}
                     {isOwnMessage && (
@@ -1484,7 +1691,7 @@ console.log("Search results:", response.results);
         onTyping={sendTyping}
         disabled={!isConnected}
         serverError={serverError}
-        serverErrorId = {serverErrorId}
+        serverErrorId={serverErrorId}
       />
 
       {forwardingMessage && (
@@ -1587,14 +1794,13 @@ console.log("Search results:", response.results);
         </div>
       )}
 
-      {
-        historyMessageId && (
-          <MessageEditHistory conversationId={conversationId}
+      {historyMessageId && (
+        <MessageEditHistory
+          conversationId={conversationId}
           messageId={historyMessageId}
           onClose={() => setHistoryMessageId(null)}
-           />
-        )
-      }
+        />
+      )}
     </div>
   );
 };

@@ -15,7 +15,10 @@ from .views import (
     BookmarkedMessagesView,
     MessageAttachmentUploadView,
     MessageAttachmentDownloadView,
-    LinkPreviewView
+    LinkPreviewView,
+    PollListCreateView,
+    PollVoteView,
+    PollCloseView,
 )
 
 urlpatterns = [
@@ -35,4 +38,7 @@ urlpatterns = [
     path("attachments/<int:attachment_id>/download/", MessageAttachmentDownloadView.as_view(), name="message-attachment-download"),
     path("bookmarks/", BookmarkedMessagesView.as_view(), name="bookmarked-messages"),
     path("link-preview/", LinkPreviewView.as_view(), name="link-preview"),
+    path("conversations/<int:conversation_id>/polls/", PollListCreateView.as_view(), name="poll-list-create"),
+    path("conversations/<int:conversation_id>/polls/<int:poll_id>/vote/", PollVoteView.as_view(), name="poll-vote"),
+    path("conversations/<int:conversation_id>/polls/<int:poll_id>/close/", PollCloseView.as_view(), name="poll-close"),
 ]

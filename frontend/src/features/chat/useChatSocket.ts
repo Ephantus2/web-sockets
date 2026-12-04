@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createChatWebSocket } from "./websocketService";
 import type { Message, MessageReaction } from "./types";
+import type { Poll } from "./polls/pollTypes";
 
 interface ConnectionMessage {
   type: "connection_established";
@@ -76,6 +77,10 @@ type ServerEvent =
     pinned_at: string | null;
     pinned_by: string | null;
   }
+  | {
+    type: "poll_created" | "poll_updated" | "poll_closed";
+    poll: Poll
+  }
 
 interface PendingMessageAcknowledgement {
   resolve: (message: Message) => void;
@@ -98,7 +103,8 @@ export function useChatSocket(
     isPinned: boolean,
     pinnedAt: string | null,
     pinnedBy: string | null
-  ) => void
+  ) => void,
+  onPollUpdated: (poll: Poll) => void
 ) {
   const socketRef = useRef<WebSocket | null>(null);
   const pendingMessagesRef = useRef(new Map<string, PendingMessageAcknowledgement>())
@@ -355,6 +361,16 @@ export function useChatSocket(
               data.pinned_by
             );
             return;
+          }
+
+
+          if (
+            data.type === "poll_created" ||
+            data.type === "poll_updated" ||
+            data.type === "poll_closed"
+          ) {
+            onPollUpdated(data.poll);
+            return
           }
 
           if (data.type === "chat_message") {

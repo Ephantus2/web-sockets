@@ -3,21 +3,24 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_list_or_404, get_object_or_404
-from .models import Conversation, Message, MessageReaction, MessageEditHistory, MessageBookmark, MessageAttachment
+from .models import Conversation, Message, MessageReaction, MessageEditHistory, MessageBookmark, MessageAttachment, Poll, PollOption, PollVote
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
     MessageReactionSerializer,
     MessageEditHistorySerializer,
     MessageBookmarkSerializer,
-    MessageAttachmentSerializer
+    MessageAttachmentSerializer,
+    PollCreateSerializer,
+    PollSerializer,
+    PollVoteSerializer,
 )
 from .pagination import MessageCursorPagination
 
 from django.contrib.postgres.search import SearchVector, SearchQuery, SearchRank
 from rest_framework.exceptions import ValidationError
 
-from django.db.models import Count, OuterRef, Subquery, IntegerField, Value
+from django.db.models import Count, OuterRef, Subquery, IntegerField, Value, Prefetch
 from django.db.models.functions import Coalesce
 from channels.layers import get_channel_layer
 
@@ -1860,3 +1863,268 @@ class MessageAttachmentDownloadView(APIView):
         response["X-Content-Type-Options"] = "nosniff"
 
         return response
+
+def get_poll_queryset(request):
+    """
+    Return polls with vote counts and the current user's vote
+    prefetched to avoid repeated queries during serialization.
+    """
+
+    current_user_votes = PollVote.objects.filter(
+        user=request.user,
+    )
+
+    options_queryset = PollOption.objects.annotate(
+        vote_count=Count("votes"),
+    ).order_by("id")
+
+    return (
+        Poll.objects.annotate(total_votes=Count("votes"))
+        .prefetch_related(
+            Prefetch(
+                "options",
+                queryset=options_queryset
+            ),
+            Prefetch(
+                "votes",
+                queryset=current_user_votes,
+                to_attr="current_user_votes",
+            ),
+        )
+    )
+
+def serialize_poll(poll, request):
+    return PollSerializer(
+        poll,
+        context={"request": request}
+    ).data
+
+def broadcast_poll_event(
+        conversation_id,
+        event_type,
+        poll_data,
+):
+    channel_layer = get_channel_layer()
+
+    if channel_layer is None:
+        return
+
+    async_to_sync(channel_layer.group_send)(
+        f"chat_{conversation_id}",
+        {
+            "type": event_type,
+            "poll": poll_data
+        }
+    )
+
+class PollListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_conversation(self, conversation_id, user):
+        return get_object_or_404(
+            Conversation.objects.filter(
+                participants=user
+            ),
+            id=conversation_id,
+        )
+
+    def get(self, request, conversation_id):
+        conversation = self.get_conversation(
+            conversation_id,
+            request.user,
+        )
+
+        polls = (
+            get_poll_queryset(request)
+            .filter(conversation=conversation)
+            .order_by("created_at")
+        )
+
+        serializer = PollSerializer(
+            polls,
+            many=True,
+            context={"request": request},
+        )
+
+        return Response(serializer.data)
+
+    def post(self, request, conversation_id):
+        conversation = self.get_conversation(
+            conversation_id,
+            request.user
+        )
+
+        input_serializer = PollCreateSerializer(
+            data=request.data,
+        )
+
+        input_serializer.is_valid(raise_exception=True)
+
+        validated_data = input_serializer.validated_data
+
+        with transaction.atomic():
+            poll = Poll.objects.create(
+                conversation=conversation,
+                created_by=request.user,
+                question=validated_data["question"],
+                closes_at=validated_data.get("closes_at"),
+            )
+
+            PollOption.objects.bulk_create(
+                [
+                    PollOption(
+                        poll=poll,
+                        text=option_text
+                    )
+                    for option_text in validated_data["options"]
+                ]
+            )
+
+            poll = get_poll_queryset(request).get(
+                id=poll.id,
+            )
+
+            poll_data = serialize_poll(
+                poll,
+                request,
+            )
+
+            transaction.on_commit(
+                lambda: broadcast_poll_event(
+                    conversation.id,
+                    "poll_created",
+                    poll_data,
+                )
+            )
+
+            return Response(
+                poll_data,
+                status=status.HTTP_201_CREATED,
+            )
+
+class PollVoteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, conversation_id, poll_id):
+        conversation = get_object_or_404(
+            Conversation.objects.filter(
+                participants=request.user,
+            ),
+            id=conversation_id
+        )
+
+        input_serializer = PollVoteSerializer(
+            data=request.data,
+        )
+
+        input_serializer.is_valid(raise_exception=True)
+
+        option_id = input_serializer.validated_data["option_id"]
+
+        with transaction.atomic():
+            poll = get_object_or_404(
+                Poll.objects.select_for_update(),
+                id=poll_id,
+                conversation=conversation,
+            )
+
+            if poll.is_closed:
+                raise ValidationError(
+                    {"detail": "This poll is closed."}
+                )
+
+            if (
+                poll.closes_at is not None and poll.closes_at <= timezone.now()
+            ):
+                raise ValidationError(
+                    {"detail": "This poll has expired."}
+                )
+
+            option = get_object_or_404(
+                PollOption,
+                id=option_id,
+                poll=poll,
+            )
+
+            PollVote.objects.update_or_create(
+                poll=poll,
+                user=request.user,
+                defaults={
+                    "option": option,
+                }
+            )
+
+            poll = get_poll_queryset(request).get(
+                id=poll.id,
+            )
+
+            poll_data = serialize_poll(
+                poll,
+                request,
+            )
+
+            transaction.on_commit(
+                lambda: broadcast_poll_event(
+                    conversation_id,
+                    "poll_updated",
+                    poll_data
+                )
+            )
+
+        return Response(poll_data)
+
+class PollCloseView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, conversation_id, poll_id):
+        conversation = get_object_or_404(
+            Conversation.objects.filter(
+                participants=request.user,
+            ),
+            id=conversation_id,
+        )
+
+        newly_closed = False
+
+        with transaction.atomic():
+            poll = get_object_or_404(
+                Poll.objects.select_for_update(),
+                id=poll_id,
+                conversation=conversation,
+            )
+
+            if poll.created_by_id != request.user.id:
+                return Response(
+                    {
+                        "detail": (
+                            "Only the poll creator "
+                            "can close this poll."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if not poll.is_closed:
+                poll.is_closed = True
+                poll.save(update_fields=["is_closed"])
+                newly_closed = True
+
+            poll = get_poll_queryset(request).get(
+                id=poll.id,
+            )
+
+            poll_data = serialize_poll(
+                poll,
+                request,
+            )
+
+            if newly_closed:
+                transaction.on_commit(
+                    lambda: broadcast_poll_event(
+                        conversation.id,
+                        "poll_closed",
+                        poll_data,
+                    )
+                )
+
+        return Response(poll_data)

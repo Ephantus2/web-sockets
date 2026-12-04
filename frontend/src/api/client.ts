@@ -61,7 +61,7 @@ api.interceptors.response.use(
       if (!refreshPromise) {
         refreshPromise = axios
           .post<{ access: string }>(
-            `${api.defaults.baseURL}/api/teken/refresh/`,
+            `${api.defaults.baseURL}/api/token/refresh/`,
             { refresh: refreshToken },
             { timeout: 15000 },
           )

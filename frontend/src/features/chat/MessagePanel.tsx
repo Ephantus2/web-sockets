@@ -13,7 +13,7 @@ import {
   Bookmark,
   File,
   Download,
-  CalendarClock
+  CalendarClock,
 } from "lucide-react";
 
 import { useMessages } from "./useMessages";
@@ -139,15 +139,17 @@ const MessagePanel = ({
     number | null
   >(null);
 
-  const [polls, setPolls] = useState<Poll[]>([])
-  const [pollIsLoading, setPollIsLoading] = useState(false)
-  const [pollError, setPollError] = useState<string | null>(null)
-  const [showPollComposer, setShowPollComposer] = useState(false)
+  const [polls, setPolls] = useState<Poll[]>([]);
+  const [pollIsLoading, setPollIsLoading] = useState(false);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const [showPollComposer, setShowPollComposer] = useState(false);
+
+  const [showPolls, setShowPolls] = useState(false);
 
   const pendingJumpMessageIdRef = useRef<number | null>(null);
 
-  const [showScheduledMessages, setShowScheduledMessages] = useState(false)
-  const [scheduledRefreshKey, setScheduledRefreshKey] = useState(0)
+  const [showScheduledMessages, setShowScheduledMessages] = useState(false);
+  const [scheduledRefreshKey, setScheduledRefreshKey] = useState(0);
 
   // Restore read indicators from messages loaded through the rest API.
 
@@ -173,82 +175,73 @@ const MessagePanel = ({
 
   const handlePollUpdated = useCallback((incomingPoll: Poll) => {
     setPolls((previousPolls) => {
-      const exists = previousPolls.some(
-        (poll) => poll.id === incomingPoll.id
-      )
+      const exists = previousPolls.some((poll) => poll.id === incomingPoll.id);
 
       if (exists) {
-        return previousPolls.map((poll) => poll.id === incomingPoll.id ? incomingPoll : poll)
+        return previousPolls.map((poll) =>
+          poll.id === incomingPoll.id ? incomingPoll : poll,
+        );
       }
 
       return [incomingPoll, ...previousPolls];
-    })
-  }, [])
+    });
+  }, []);
 
   useEffect(() => {
     let isActive = true;
 
     const loadPolls = async () => {
       try {
-        setPollIsLoading(true)
-        setPollError(null)
-        setPolls([])
+        setPollIsLoading(true);
+        setPollError(null);
+        setPolls([]);
 
-        const response = await pollService.getPolls(conversationId)
+        const response = await pollService.getPolls(conversationId);
 
         if (isActive) {
-          setPolls(response)
+          setPolls(response);
         }
       } catch (error) {
-        console.error("Failed to load polls:", error)
+        console.error("Failed to load polls:", error);
 
         if (isActive) {
-          setPollError("Unable to load polls.")
+          setPollError("Unable to load polls.");
         }
       } finally {
         if (isActive) {
-          setPollIsLoading(false)
+          setPollIsLoading(false);
         }
       }
-    }
+    };
 
-    loadPolls()
+    loadPolls();
 
     return () => {
-      isActive = false
-    }
-  }, [conversationId])
+      isActive = false;
+    };
+  }, [conversationId]);
 
-  const handleCreatePoll = async(payload: CreatePollPayload) => {
-    const createdPoll = await pollService.createPoll(
-      conversationId,
-      payload
-    )
+  const handleCreatePoll = async (payload: CreatePollPayload) => {
+    const createdPoll = await pollService.createPoll(conversationId, payload);
 
-    handlePollUpdated(createdPoll)
-  }
+    handlePollUpdated(createdPoll);
+  };
 
-  const handleVote = async (
-    pollId: number,
-    optionId: number
-  ) => {
+  const handleVote = async (pollId: number, optionId: number) => {
     const updatedPoll = await pollService.vote(
       conversationId,
       pollId,
-      optionId
-    )
+      optionId,
+    );
 
-    handlePollUpdated(updatedPoll)
-  }
+    handlePollUpdated(updatedPoll);
+  };
 
   const handleClosePoll = async (pollId: number) => {
-    const updatedPoll = await pollService.closePoll(
-      conversationId,
-      pollId
-    )
+    const updatedPoll = await pollService.closePoll(conversationId, pollId);
 
-    handlePollUpdated(updatedPoll)
-  }
+    handlePollUpdated(updatedPoll);
+  };
 
   const handleSearch = async () => {
     const query = searchQuery.trim();
@@ -443,7 +436,7 @@ const MessagePanel = ({
     markMessageDeleted,
     updateMessageReactions,
     updatePinnedMessage,
-    handlePollUpdated
+    handlePollUpdated,
   );
 
   // clear previous conversation's read statuses.
@@ -493,20 +486,17 @@ const MessagePanel = ({
     content: string,
     scheduledFor: string,
   ) => {
-  if (replyingTo) {
-    throw new Error("Scheduled replies are not supported yet.");
-  }
+    if (replyingTo) {
+      throw new Error("Scheduled replies are not supported yet.");
+    }
 
-  await scheduledMessageService.createScheduledMessage(
-    conversationId,
-    {
+    await scheduledMessageService.createScheduledMessage(conversationId, {
       content,
       scheduled_for: scheduledFor,
-    },
-  )
+    });
 
-  setScheduledRefreshKey((previous) => previous + 1)
- }  
+    setScheduledRefreshKey((previous) => previous + 1);
+  };
 
   // send messages through the websocket
 
@@ -852,12 +842,12 @@ const MessagePanel = ({
           />
 
           <button
-          type="button"
-          onClick={() => setShowScheduledMessages((previous) => !previous)}
-          title="Scheduled messages"
-          className={`rounded-lg p-2 transition hover:bg-slate-800 hover:text-white ${
-            showScheduledMessages ? "text-blue-400" : "text-slate-400"
-          }`}
+            type="button"
+            onClick={() => setShowScheduledMessages((previous) => !previous)}
+            title="Scheduled messages"
+            className={`rounded-lg p-2 transition hover:bg-slate-800 hover:text-white ${
+              showScheduledMessages ? "text-blue-400" : "text-slate-400"
+            }`}
           >
             <CalendarClock size={18} />
           </button>
@@ -910,10 +900,10 @@ const MessagePanel = ({
       </header>
       {showScheduledMessages && (
         <ScheduledMessagesPanel
-        conversationId={conversationId}
-        refreshKey={scheduledRefreshKey}
-        onClose={() => setShowScheduledMessages(false)}
-         />
+          conversationId={conversationId}
+          refreshKey={scheduledRefreshKey}
+          onClose={() => setShowScheduledMessages(false)}
+        />
       )}
       {showBookmarks && (
         <div className="border-b border-slate-800 bg-slate-900 p-4">
@@ -1147,73 +1137,86 @@ const MessagePanel = ({
 
       {/* Polls */}
 
+      {/* Collapsible Polls Section */}
+
       <section className="shrink-0 border-b border-slate-800 bg-slate-950/50">
+        {/* Polls Header */}
+
         <div className="flex items-center justify-between px-4 py-3">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-200">
-              Conversation polls
-            </h3>
-            <p className="text-xs text-slate-500">
-              Vote and see what everyone thinks.
-            </p>
-          </div>
           <button
-          type="button"
-          onClick={() => setShowPollComposer((previous) => !previous)}
-          className="rounded-lg bg-teal-600 px-3 py-2 text-xs font-medium
-          text-white transition hover:bg-teal-700 "
+            type="button"
+            onClick={() => setShowPolls((previous) => !previous)}
+            className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          >
+            <div>
+              <h3 className="text-sm font-semibold text-slate-200">
+                Conversation polls
+                <span className="ml-2 rounded-full bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
+                  {polls.length}
+                </span>
+              </h3>
+
+              <p className="text-xs text-slate-500">
+                {showPolls
+                  ? "Vote and see what everyone thinks."
+                  : "Click to view conversation polls."}
+              </p>
+            </div>
+
+            <span className="ml-auto mr-3 text-slate-400">
+              {showPolls ? "▲" : "▼"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowPolls(true);
+              setShowPollComposer((previous) => !previous);
+            }}
+            className="shrink-0 rounded-lg bg-teal-600 px-3 py-2 text-xs font-medium text-white transition hover:bg-teal-700"
           >
             {showPollComposer ? "Cancel" : "+ Create poll"}
           </button>
         </div>
 
-        {showPollComposer && (
-          <div className="px-4">
+        {/* Expandable Poll Content */}
 
-            <PollComposer
-            onCreate={handleCreatePoll}
-            onCancel={() => setShowPollComposer(false)}
-             />
+        {showPolls && (
+          <div className="max-h-80 space-y-3 overflow-y-auto px-4 pb-3">
+            {showPollComposer && (
+              <PollComposer
+                onCreate={handleCreatePoll}
+                onCancel={() => setShowPollComposer(false)}
+              />
+            )}
 
-          </div>
-        )}
+            {pollIsLoading && (
+              <p className="py-3 text-xs text-slate-400">Loading polls...</p>
+            )}
 
-        {pollIsLoading && (
-          <p className="px-4 bp-3 text-xs text-slate-400">
-            Loading polls...
-          </p>
-        )}
+            {pollError && (
+              <p className="py-3 text-xs text-red-400">{pollError}</p>
+            )}
 
-        {pollError && (
-          <p className="px-4 pb-3 text-xs text-red-400">
-            {pollError}
-          </p>
-        )}
+            {!pollIsLoading && !pollError && polls.length === 0 && (
+              <p className="py-3 text-sm text-slate-400">
+                No polls yet. Create one to get the conversation started.
+              </p>
+            )}
 
-        {
-         pollIsLoading && !pollError && polls.length === 0 && (
-          <p className="max-h-72 space-y-2 overflow-y-auto px-4 pb-3">
-            No polls yet. Create one to get the conversation started.
-          </p>
-         )
-        }
-
-        {polls.length > 0 && (
-          <div className="max-h-72 space-y-2 overflw-y-auto px-4pb-3">
             {polls.map((poll) => (
               <PollCard
-              key={poll.id}
-              poll={poll}
-              currentUserId={user?.id ?? null}
-              onVote={handleVote}
-              onClose={handleClosePoll}
-               />
+                key={poll.id}
+                poll={poll}
+                currentUserId={user?.id ?? null}
+                onVote={handleVote}
+                onClose={handleClosePoll}
+              />
             ))}
           </div>
         )}
-
       </section>
-
       {/* Messages */}
 
       <div

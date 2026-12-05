@@ -304,6 +304,12 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 60.0,
         "args": (50,),
     },
+
+    "deliver-due-scheduled-messages-every-30-seconds": {
+        "task": "chat.tasks.deliver_due_scheduled_messages",
+        "schedule": 30.0,
+        "args": (50,),
+    },
 }
 
 # production  security

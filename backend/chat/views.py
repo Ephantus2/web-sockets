@@ -3,7 +3,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_list_or_404, get_object_or_404
-from .models import Conversation, Message, MessageReaction, MessageEditHistory, MessageBookmark, MessageAttachment, Poll, PollOption, PollVote
+from .models import Conversation, Message, MessageReaction, MessageEditHistory, MessageBookmark, MessageAttachment, Poll, PollOption, PollVote, ScheduledMessage
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
@@ -14,6 +14,8 @@ from .serializers import (
     PollCreateSerializer,
     PollSerializer,
     PollVoteSerializer,
+    ScheduledMessageSerializer,
+    ScheduledMessageWriteSerializer,
 )
 from .pagination import MessageCursorPagination
 
@@ -2128,3 +2130,176 @@ class PollCloseView(APIView):
                 )
 
         return Response(poll_data)
+
+class ScheduledMessageListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_conversation(self, conversation_id, user):
+        return get_object_or_404(
+            Conversation.objects.filter(
+                participants=user,
+            ),
+            id=conversation_id,
+        )
+
+    def get(self, request, conversation_id):
+        conversation = self.get_conversation(
+            conversation_id,
+            request.user,
+        )
+
+        scheduled_messages = (
+            ScheduledMessage.objects.filter(
+                conversation=conversation,
+                sender=request.user,
+            )
+            .select_related("sent_message")
+            .order_by("scheduled_for")
+        )
+
+        serializer = ScheduledMessageSerializer(
+            scheduled_messages,
+            many=True
+        )
+
+        return Response(serializer.data)
+
+    def post(self, request, conversation_id):
+        conversation = self.get_conversation(
+            conversation_id,
+            request.user,
+        )
+
+        input_serializer = ScheduledMessageWriteSerializer(
+            data=request.data
+        )
+
+        input_serializer.is_valid(raise_exception=True)
+
+        scheduled_message = ScheduledMessage.objects.create(
+            conversation=conversation,
+            sender=request.user,
+            **input_serializer.validated_data,
+        )
+
+        serializer = ScheduledMessageSerializer(
+            scheduled_message
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED,
+        )
+
+class ScheduledMessageDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_conversation(self, conversation_id, user):
+        return get_object_or_404(
+            Conversation.objects.filter(
+                participants=user,
+            ),
+            id=conversation_id
+        )
+
+    def get_scheduled_message(
+            self,
+            conversation,
+            scheduled_message_id,
+            user
+    ): 
+        return get_object_or_404(
+            ScheduledMessage.objects.select_for_update(),
+            id=scheduled_message_id,
+            conversation=conversation,
+            sender=user
+        )
+
+    def patch(
+            self,
+            request,
+            conversation_id,
+            scheduled_message_id
+    ):
+        conversation = self.get_conversation(
+            conversation_id,
+            request.user
+        )
+
+        with transaction.atomic():
+            scheduled_message = self.get_scheduled_message(
+                conversation,
+                scheduled_message_id,
+                request.user,
+            )
+
+            if scheduled_message.status != ScheduledMessage.Status.PENDING:
+                return Response(
+                    {
+                        "detail": (
+                            "Only pending scheduled messages "
+                            "can be edited."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            input_serializer = ScheduledMessageWriteSerializer(
+                data=request.data,
+                partial=True
+            )
+
+            input_serializer.is_valid(raise_exception=True)
+
+            for field, value in input_serializer.validated_data.items():
+                setattr(scheduled_message, field, value)
+
+                scheduled_message.save()
+
+                serializer = ScheduledMessageSerializer(
+                    scheduled_message,
+                )
+
+        return Response(serializer.data)
+
+    def delete(
+            self,
+            request,
+            conversation_id,
+            scheduled_message_id
+    ):
+        conversation  = self.get_conversation(
+            conversation_id,
+            request.user
+        )
+
+        with transaction.atomic():
+            scheduled_message = self.get_scheduled_message(
+                conversation,
+                scheduled_message_id,
+                request.user
+            )
+
+            if scheduled_message.status != ScheduledMessage.Status.PENDING:
+                return Response(
+                    {
+                        "detail": (
+                            "Only pending scheduled messages "
+                            "can be cancelled."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            scheduled_message.status = ScheduledMessage.Status.CANCELED
+
+            scheduled_message.save(
+                update_fields=["status", "updated_at"]
+
+            )
+
+            serializer = ScheduledMessageSerializer(
+                scheduled_message
+            )
+
+        return Response(serializer.data)

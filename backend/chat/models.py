@@ -7,6 +7,8 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.db import transaction
 
+import uuid
+
 class Conversation(models.Model):
     name = models.CharField(max_length=225, blank=True, null=True)
     participants = models.ManyToManyField(
@@ -432,4 +434,79 @@ class PollVote(models.Model):
     def __str__(self):
         return (
             f"{self.user} voted in poll {self.poll_id}"
+        )
+
+class ScheduledMessage(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        SENT = "SENT", "Sent"
+        CANCELED = "CANCELED", "Canceled"
+
+    conversation = models.ForeignKey(
+        Conversation,
+        on_delete=models.CASCADE,
+        related_name="scheduled_messages"
+    )
+
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete = models.CASCADE,
+        related_name="scheduled_messages"
+    )
+
+    content = models.TextField(
+        max_length=5000
+    )
+
+    scheduled_for = models.DateTimeField()
+
+    status = models.CharField(
+        max_length=10,
+        choices=Status.choices,
+        default=Status.PENDING
+    )
+
+    # Stable identifier used when creating the actual message.
+    # The process delivery against duplicate creation.
+
+    client_message_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False
+    )
+
+    sent_message = models.OneToOneField(
+        Message,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="scheduled_source"
+    )
+
+    sent_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True
+    )
+
+    class Meta:
+        ordering = ["scheduled_for"]
+        indexes = [
+            models.Index(
+                fields = ["status", "scheduled_for"],
+                name="chat_sched_due_idx"
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"Scheduled message {self.id} "
+            f"for conversation {self.conversation_id}"
         )

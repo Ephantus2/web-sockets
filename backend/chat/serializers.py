@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark, MessageAttachment
+from .models import (Conversation, Message, MessageEditHistory, MessageReaction, 
+                     MessageBookmark, MessageAttachment, ScheduledMessage)
 
 User = get_user_model()
 
@@ -346,3 +347,44 @@ class PollCreateSerializer(serializers.Serializer):
 
 class PollVoteSerializer(serializers.Serializer):
     option_id = serializers.IntegerField(min_value=1)
+
+class ScheduledMessageSerializer(serializers.ModelSerializer):
+    sender = serializers.StringRelatedField(read_only=True)
+
+    class Meta:
+        model = ScheduledMessage
+
+        fields = [
+            "id",
+            "conversation",
+            "sender",
+            "content",
+            "scheduled_for",
+            "status",
+            "sent_message",
+            "sent_at",
+            "created_at",
+            "updated_at"
+        ]
+
+        read_only_fields = fields
+
+class ScheduledMessageWriteSerializer(serializers.Serializer):
+    content = serializers.CharField(
+        max_length=5000,
+        trim_whitespace=True
+    )
+
+    scheduled_for = serializers.DateTimeField()
+
+    def validate_content(self, value):
+        if not value.strip():
+            raise serializers.ValidationError(
+                "Scheduled message content cannot e empty.")
+
+        return value.strip()
+
+    def validate_scheduled_for(self, value):
+        if value <= timezone.now():
+            raise serializers.ValidationError("The scheduled time must be in the future.")
+        return value

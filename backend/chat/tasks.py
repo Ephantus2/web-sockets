@@ -1,0 +1,185 @@
+import logging
+from re import S
+
+from celery import shared_task
+from django.db import transaction
+from django.utils import timezone
+
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
+
+from .models import ScheduledMessage, Message
+from .serializers import MessageSerializer
+
+from notifications.models import NotificationOutbox
+
+logger = logging.getLogger(__name__)
+
+def broadcast_scheduled_message(
+        conversation_id,
+        message_data,
+        has_recipients,
+):
+    """
+    Broadcast a delivery message and dispatch its notifications.
+    This function runs after the database transaction commits.
+    """
+
+    channel_layer = get_channel_layer()
+
+    if channel_layer is not None:
+        try:
+            async_to_sync(channel_layer.group_send)(
+                f"chat_{conversation_id}",
+                {
+                    "type": "chat_message",
+                    "message": message_data,
+                }
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to broadcast scheduled message "
+                "in conversation %s.",
+                conversation_id
+            )
+
+    if has_recipients:
+        try:
+            from notifications.tasks import (
+                dispatch_pending_notification_outbox
+            )
+
+            dispatch_pending_notification_outbox.delay()
+
+        except Exception:
+            logger.exception(
+                "Failed to dispatch notification outbox "
+                "for scheduled message in conversation %s.",
+                conversation_id
+            )
+
+@shared_task
+def deliver_due_scheduled_messages(batch_size=50):
+    """
+    Deliver scheduled messages whose delivery time has arrived.
+
+    Row locking prevents concurrent Celery worker from
+    delivering the same scheduled message.
+    """
+
+    due_ids = list(
+        ScheduledMessage.objects.filter(
+            status=ScheduledMessage.Status.PENDING,
+            scheduled_for__lte=timezone.now(),
+        )
+        .order_by("scheduled_for", "id")
+        .values_list("id", flat=True)[:batch_size]
+    )
+
+    delivered_count = 0
+
+    for scheduled_id in due_ids:
+        with transaction.atomic():
+            scheduled = (
+                ScheduledMessage.objects.select_for_update(skip_locked=True)
+                .select_related(
+                    "conversation",
+                    "sender",
+                )
+                .filter(
+                    id=scheduled_id,
+                    status=ScheduledMessage.Status.PENDING,
+                    scheduled_for__lte=timezone.now(),
+                )
+                .first()
+            )
+
+            if scheduled is None:
+                continue
+
+            conversation = scheduled.conversation
+            sender = scheduled.sender
+
+            recipient_ids = list(
+                conversation.participants
+                .exclude(id=sender.id)
+                .values_list("id", flat=True)
+            )
+
+            # Create or retrieve the actual chat message
+            # The stable client_message_id protects against
+            # duplicate message creation
+
+            message, created = Message.objects.get_or_create(
+                conversation=conversation,
+                sender=sender,
+                client_message_id=str(
+                    scheduled.client_message_id
+                ),
+                defaults={
+                    "content": scheduled.content,
+                },
+            )
+
+            # Update conversation activity.
+
+            conversation.updated_at = timezone.now()
+
+            conversation.save(
+                update_fields=["updated_at"]
+            )
+
+            # Create the notification outbox event.
+
+            if recipient_ids:
+                NotificationOutbox.objects.get_or_create(
+                    message=message,
+                    defaults={
+                        "recipient_ids": recipient_ids,
+                    },
+                )
+
+            # Mark the scheduled message as delivered.
+
+            scheduled.status = ScheduledMessage.Status.SENT
+            scheduled.sent_message = message
+            scheduled.sent_at = timezone.now()
+
+
+            scheduled.save(
+                update_fields=[
+                    "status",
+                    "sent_message",
+                    "sent_at",
+                    "updated_at"
+                ]
+            )
+
+            # Serialize before leaving the transaction.
+
+            message_data = MessageSerializer(message).data
+
+            transaction.on_commit(
+                lambda conversation_id=conversation.id,
+                data = message_data,
+                has_recipients=bool(recipient_ids) : (
+                    broadcast_scheduled_message(
+                        conversation_id,
+                        data,
+                        has_recipients
+                    )
+                )
+            )
+
+            delivered_count += 1
+
+            logger.info(
+                "Delivered scheduled message %s "
+                "as message %s in conversation %s.",
+                scheduled.id,
+                message.id,
+                conversation.id
+            )
+
+    return delivered_count

@@ -57,3 +57,23 @@ export interface MessageEditHistory {
     edited_by: string | null;
     edited_at: string;
 }
+
+export type ScheduledMessageStatus = "PENDING" | "SENT" | "CANCELED";
+
+export interface ScheduledMessage {
+    id: number;
+    conversation: number;
+    sender: string;
+    content: string;
+    scheduled_for: string;
+    status: ScheduledMessageStatus;
+    sent_message: number | null;
+    sent_at: string | null;
+    created_at: string | null;
+    updated_at: string
+}
+
+export interface ScheduledMessageWritePayload {
+    content?: string;
+    scheduled_for?: string;
+}

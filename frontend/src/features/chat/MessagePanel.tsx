@@ -13,6 +13,7 @@ import {
   Bookmark,
   File,
   Download,
+  CalendarClock
 } from "lucide-react";
 
 import { useMessages } from "./useMessages";
@@ -35,6 +36,9 @@ import { pollService } from "./polls/pollService";
 import PollCard from "./polls/PollCard";
 import PollComposer from "./polls/PollComposer";
 import type { CreatePollPayload } from "./polls/pollTypes";
+
+import ScheduledMessagesPanel from "./ScheduledMessagesPanel";
+import { scheduledMessageService } from "./scheduledMessageService";
 interface MessagePanelProps {
   conversationId: number;
   onBack: () => void;
@@ -141,6 +145,9 @@ const MessagePanel = ({
   const [showPollComposer, setShowPollComposer] = useState(false)
 
   const pendingJumpMessageIdRef = useRef<number | null>(null);
+
+  const [showScheduledMessages, setShowScheduledMessages] = useState(false)
+  const [scheduledRefreshKey, setScheduledRefreshKey] = useState(0)
 
   // Restore read indicators from messages loaded through the rest API.
 
@@ -481,6 +488,25 @@ const MessagePanel = ({
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [isConnected, markAsRead]);
+
+  const handleScheduleMessage = async (
+    content: string,
+    scheduledFor: string,
+  ) => {
+  if (replyingTo) {
+    throw new Error("Scheduled replies are not supported yet.");
+  }
+
+  await scheduledMessageService.createScheduledMessage(
+    conversationId,
+    {
+      content,
+      scheduled_for: scheduledFor,
+    },
+  )
+
+  setScheduledRefreshKey((previous) => previous + 1)
+ }  
 
   // send messages through the websocket
 
@@ -826,6 +852,17 @@ const MessagePanel = ({
           />
 
           <button
+          type="button"
+          onClick={() => setShowScheduledMessages((previous) => !previous)}
+          title="Scheduled messages"
+          className={`rounded-lg p-2 transition hover:bg-slate-800 hover:text-white ${
+            showScheduledMessages ? "text-blue-400" : "text-slate-400"
+          }`}
+          >
+            <CalendarClock size={18} />
+          </button>
+
+          <button
             onClick={() => {
               setShowSearch((previous) => !previous);
               setSearchQuery("");
@@ -871,6 +908,13 @@ const MessagePanel = ({
           </button>
         </div>
       </header>
+      {showScheduledMessages && (
+        <ScheduledMessagesPanel
+        conversationId={conversationId}
+        refreshKey={scheduledRefreshKey}
+        onClose={() => setShowScheduledMessages(false)}
+         />
+      )}
       {showBookmarks && (
         <div className="border-b border-slate-800 bg-slate-900 p-4">
           <div className="mb-3 flex items-center justify-between">
@@ -1688,6 +1732,7 @@ const MessagePanel = ({
 
       <MessageComposer
         onSend={handleSendMessage}
+        onSchedule={replyingTo ? undefined : handleScheduleMessage}
         onTyping={sendTyping}
         disabled={!isConnected}
         serverError={serverError}

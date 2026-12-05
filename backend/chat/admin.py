@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Conversation, Message, MessageRead
+from .models import Conversation, Message, MessageRead, ScheduledMessage
 
 # Register your models here.
 @admin.register(Conversation)
@@ -29,3 +29,5 @@ class MessageAdmin(admin.ModelAdmin):
     list_filter = ["created_at"]
 
 admin.site.register(MessageRead)
+
+admin.site.register(ScheduledMessage)

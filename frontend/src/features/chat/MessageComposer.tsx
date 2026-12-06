@@ -12,6 +12,7 @@ interface ComposerServerError {
 }
 
 interface MessageComposerProps {
+  conversationId: number;
   onSend: (content: string, files: File[]) => Promise<void>;
   onSchedule?: (content: string, scheduledFor: string) => Promise<void>;
   onTyping: (isTyping: boolean) => void;
@@ -35,6 +36,7 @@ function extractUrl(text: string): string | null {
 }
 
 function MessageComposer({
+  conversationId,
   onSend,
   onSchedule,
   onTyping,
@@ -44,7 +46,14 @@ function MessageComposer({
   templateToInsert,
   onTemplateInserted
 }: MessageComposerProps) {
-  const [content, setContent] = useState("");
+  const [content, setContent] = useState(() => {
+    try{
+      return localStorage.getItem(`chat_draft_${conversationId}`) ?? ""
+    } catch (error) {
+      console.error("Failed to load draft:", error)
+      return "";
+    }
+  });
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<LinkMetadata | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -63,6 +72,20 @@ function MessageComposer({
   const isTypingRef = useRef(false);
 
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
+
+  useEffect(() => {
+    const storageKey = `chat_draft_${conversationId}`;
+
+    try {
+      if (content.trim()) {
+        localStorage.setItem(storageKey, content)
+      } else {
+        localStorage.removeItem(storageKey)
+      }
+    } catch (error) {
+      console.error("Failsed to save message draft:", error);
+    }
+  }, [conversationId, content])
 
   useEffect(() => {
     if (!serverError || serverErrorId === 0) {

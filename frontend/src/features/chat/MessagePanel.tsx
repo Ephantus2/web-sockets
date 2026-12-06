@@ -41,7 +41,7 @@ import type { CreatePollPayload } from "./polls/pollTypes";
 import ScheduledMessagesPanel from "./ScheduledMessagesPanel";
 import { scheduledMessageService } from "./scheduledMessageService";
 
-import MessageTemplatesPanel from "./MessaeTemplatesPanel";
+import MessageTemplatesPanel from "./MessageTemplatesPanel";
 interface MessagePanelProps {
   conversationId: number;
   onBack: () => void;
@@ -1761,6 +1761,8 @@ const MessagePanel = ({
       )}
 
       <MessageComposer
+        key={conversationId}
+        conversationId={conversationId}
         onSend={handleSendMessage}
         onSchedule={replyingTo ? undefined : handleScheduleMessage}
         onTyping={sendTyping}

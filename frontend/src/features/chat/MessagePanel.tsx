@@ -42,6 +42,13 @@ import ScheduledMessagesPanel from "./ScheduledMessagesPanel";
 import { scheduledMessageService } from "./scheduledMessageService";
 
 import MessageTemplatesPanel from "./MessageTemplatesPanel";
+
+import {
+  translationService,
+  SUPPORTED_LANGUAGES,
+  type LanguageCode,
+  type TranslationResponse,
+} from "./translationService"
 interface MessagePanelProps {
   conversationId: number;
   onBack: () => void;
@@ -130,6 +137,15 @@ const MessagePanel = ({
   const [forwardError, setForwardError] = useState<string | null>(null);
 
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+
+  const [translationMessageId, setTranslationMessageId] = useState<number | null>(null)
+
+  const [translations, setTranslations] = useState<Record<number, TranslationResponse>>({})
+
+  const [sourceLanguage, setSourceLanguage] = useState<LanguageCode>("en")
+  const [targetLanguage, setTargetLanguage] = useState<LanguageCode>("sw")
+  const [translatingMessageId, setTranslatingMessageId] = useState<number | null>(null)
+  const [translationError, setTranslationError] = useState<string | null>(null)
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -667,6 +683,61 @@ const MessagePanel = ({
       console.error("Failed to toogle reaction:", error);
     }
   };
+
+  const handleOpenTranslation = (messageId: number) => {
+    setTranslationMessageId((previous) => previous === messageId ? null : messageId,)
+    setTranslationError(null);
+    setOpenActionMenuId(null);
+  }
+
+  const handleTranslateMessage = async (message: Message) => {
+    if (translatingMessageId !== null) return
+
+    if (sourceLanguage === targetLanguage) {
+      setTranslationError("Choose two different languages.")
+      return;
+    }
+
+    try {
+      setTranslationError(null)
+
+      setTranslatingMessageId(message.id)
+
+      const result = await translationService.translateMessage(
+        conversationId,
+        message.id,
+        {
+          source_language: sourceLanguage,
+          target_language: targetLanguage,
+        },
+      )
+
+      setTranslations((previous) => ({
+        ...previous,
+        [message.id]: result,
+      }))
+    } catch (error) {
+      console.error("Message translation failed:", error);
+      setTranslationError(
+        "Unable to translate this message. Please try again.",
+      );
+    } finally {
+      setTranslatingMessageId(null)
+    }
+  }
+
+  const handleCopyTranslation = async (messageId: number) => {
+    const translation = translations[messageId];
+
+    if (!translation) return;
+
+    try {
+      await navigator.clipboard.writeText(translation.translated_text);
+    } catch (error) {
+      console.error("Failed to copy translation:", error)
+      setTranslationError("Unable to copy the translation.")
+    }
+  }
 
   const handleOpenForward = (message: Message) => {
     setForwardingMessage(message);
@@ -1568,6 +1639,90 @@ const MessagePanel = ({
                         onReact={(emoji) => handleReact(message.id, emoji)}
                         disabled={!isConnected}
                       />
+                      {
+                        translationMessageId === message.id && (
+                          <div className="mt-3 w-full rounded-xl border border-slate-700 bg-slate-900 p-3">
+                            <div className="mb-3 flex items-center justify-between">
+                              <p className="text-xs font-semibold text-blue-400">Message translation</p>
+                              <button
+                              type="button"
+                              onClick = {() => {
+                                setTranslationMessageId(null)
+                                setTranslationError(null)
+                              }}
+                              className="text-xs text-slate-400 hover:text-white"
+                              >
+                                Close
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <select
+                              value={sourceLanguage}
+                              onChange={(event) => setSourceLanguage(event.target.value as LanguageCode)}
+                              className="min-w-0 rounded-lg border border-slate-700 bg-slate-800
+                              px-2 py-2 text-xs text-white"
+                              >
+                                {SUPPORTED_LANGUAGES.map((language) => (
+                                  <option
+                                  key={language.code}
+                                  value={language.code}
+                                  >
+                                    {language.name}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <select
+                              value={targetLanguage}
+                              onChange={(event) => setTargetLanguage(event.target.value as LanguageCode)}
+                              className="min-w-0 rounded-lg border border-slate-700 bg-slate-800 px-2 py-2 text-xs text-white"
+                              >
+                                {SUPPORTED_LANGUAGES.map((language) => (
+                                  <option
+                                  key={language.code}
+                                  value={language.code}
+                                  >
+                                    {language.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <button
+                            type="button"
+                            onClick={() => handleTranslateMessage(message)}
+                            disabled={translatingMessageId !== null}
+                            className="mt-3 w-full rounded-lg bg-blue-600 px-3py-2 text-xs font-medium text-white transition hover:bg-blue-500
+                            disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {translatingMessageId === message.id ? "Translating..." : "Translate"}
+                            </button>
+                            {translationError && (
+                              <p className="mt-2 text-xs text-red-400">
+                                {translationError}
+                              </p>
+                            )}
+
+                            {translations[message.id] && (
+                              <div>
+                                <p
+                                className="whitespace-pre-wrap break-words text-sm text-white"
+                                >
+                                  {translations[message.id].translated_text}
+                                </p>
+                                <button
+                                type="button"
+                                onClick={() => handleCopyTranslation(message.id)}
+                                className="mt-3 text-xs text-blue-400 transition hover:text-blue-300"
+                                >
+                                  Copy translation
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      }
                     </>
                   )}
                   <div
@@ -1646,6 +1801,14 @@ const MessagePanel = ({
                           </button>
                           {openActionMenuId === message.id && (
                             <div className="absolute right-0 bottom-full z-30 mb-2 w-44 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-xl ">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenTranslation(message.id)}
+                                className="flex w-full items-center gap-2 px-3
+                                py-2.5 text-left text-xs text-slate-200 transition hover:bg-slate-800"
+                              >
+                                Translate message
+                              </button>
                               <button
                                 onClick={() => {
                                   toggleBookmark(message.id);

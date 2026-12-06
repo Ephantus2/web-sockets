@@ -421,4 +421,42 @@ class MessageTemplateSerializer(serializers.ModelSerializer):
 
         return value
 
-    
+class MessageTranslationSerializer(serializers.Serializer):
+    source_language = serializers.ChoiceField(
+        choices=[
+            ("en", "English"),
+            ("sw", "Kiswahili"),
+            ("fr", "French"),
+            ("es", "Spanish"),
+            ("de", "German"),
+            ("ar", "Arabic"),
+            ("pt", "Portuguese"),
+            ("it", "Italian"),
+            ("hi", "Hindi"),
+            ("zh", "Chinese"),
+            ("ja", "japanese"),
+        ]
+    )
+
+    target_language = serializers.ChoiceField(
+        choices=[
+            ("en", "English"),
+            ("sw", "Kiswahili"),
+            ("fr", "French"),
+            ("es", "Spanish"),
+            ("de", "German"),
+            ("ar", "Arabic"),
+            ("it", "Italian"),
+            ("hi", "Hindi"),
+            ("zh", "Chinese"),
+            ("ja", "Japanese"),
+        ]
+    )
+
+    def validate(self, attrs):
+        if attrs["source_language"] == attrs["target_language"]:
+            raise serializers.ValidationError(
+                "Source and target languages must be different."
+            )
+
+        return attrs

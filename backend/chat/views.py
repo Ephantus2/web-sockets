@@ -20,9 +20,11 @@ from .serializers import (
     PollVoteSerializer,
     ScheduledMessageSerializer,
     ScheduledMessageWriteSerializer,
-    MessageTemplateSerializer
+    MessageTemplateSerializer,
+    MessageTranslationSerializer
 )
 from .pagination import MessageCursorPagination
+from .translation import translate_text, TranslationError
 
 from django.contrib.postgres.search import SearchVector, SearchQuery, SearchRank
 from rest_framework.exceptions import ValidationError
@@ -2395,4 +2397,99 @@ class MessageTemplateDetailView(APIView):
 
         return Response(
             status=status.HTTP_204_NO_CONTENT
+        )
+
+class MessageTranslateView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "translation"
+
+    def post(self, request, conversation_id, message_id):
+        #1. confirm that the requesting user belongs 
+        # to the conversation
+
+        conversation = get_object_or_404(
+            Conversation,
+            id=conversation_id,
+            participants=request.user
+        )
+
+        #2. Retrieve the message from that conversation.
+
+        message = get_object_or_404(
+            Message,
+            id=message_id,
+            conversation=conversation
+        )
+
+        #3. Prevent translation of deleted messages. 
+
+        if message.is_deleted:
+            return Response(
+                {"error": "Deleted messages cannot be translated."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 4. Prevent translation of messages hidden
+        # from the requesting user.
+
+        if message.deleted_for.filter(
+            id=request.user.id
+        ).exists():
+            return Response(
+                {"error": "This message is no longer available."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # 5. Validate the requested languages.
+
+        serializer = MessageTranslationSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        source_language = serializer.validated_data["source_language"]
+
+        target_language = serializer.validated_data["target_language"]
+
+        # 6. Check message content.
+
+        if not message.content.strip():
+            return Response(
+                {"error": "There is no message content to translate."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 7. Call the external translation provider.
+
+        try:
+            translated_text = translate_text(
+                text=message.content,
+                source_language=source_language,
+                target_language=target_language
+            )
+        except TranslationError as exc:
+            logger.warning(
+                "Message translation failed for message %s: %s",
+                message_id,
+                exc
+            )
+
+            return Response(
+                {"error": str(exc)},
+                 status=status.HTTP_502_BAD_GATEWAY
+            )
+        # 8. Return the translation without modyfying
+        # the original message
+
+        return Response(
+            {
+                "original_text": message.content,
+                "translated_text": translated_text,
+                "source_language": source_language,
+                "target_language": target_language,
+            },
+
+            status=status.HTTP_200_OK
         )

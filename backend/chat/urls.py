@@ -22,7 +22,8 @@ from .views import (
     ScheduledMessageListCreateView,
     ScheduledMessageDetailView,
     MessageTemplateListCreateView,
-    MessageTemplateDetailView
+    MessageTemplateDetailView,
+    MessageTranslateView
 )
 
 urlpatterns = [
@@ -49,4 +50,5 @@ urlpatterns = [
     path("conversations/<int:conversation_id>/scheduled-messages/<int:scheduled_message_id>/", ScheduledMessageDetailView.as_view(), name="scheduled-message-detail"),
     path("message-templates/", MessageTemplateListCreateView.as_view(), name="message-template-list-create"),
     path("message-templates/<int:template_id>/",MessageTemplateDetailView.as_view(), name="message-template-detail"),
+    path("conversations/<int:conversation_id>/messages/<int:message_id>/translate/", MessageTranslateView.as_view(), name="message-translate"),
 ]

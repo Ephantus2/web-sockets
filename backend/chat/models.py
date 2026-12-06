@@ -510,3 +510,40 @@ class ScheduledMessage(models.Model):
             f"Scheduled message {self.id} "
             f"for conversation {self.conversation_id}"
         )
+
+class MessageTemplate(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="message_templates",
+    )
+
+    title = models.CharField(
+        max_length=100,
+    )
+
+    content = models.CharField(
+        max_length=5000,
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True
+    )
+
+    class Meta:
+        ordering = ["-updated_at"]
+        indexes = [
+            models.Index(
+                fields=["user", "-updated_at"],
+
+                name="chat_template_user_idx",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.title} ({self.user})"
+

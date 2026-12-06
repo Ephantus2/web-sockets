@@ -77,3 +77,17 @@ export interface ScheduledMessageWritePayload {
     content?: string;
     scheduled_for?: string;
 }
+
+export interface MessageTemplate {
+    id: number;
+    user: number;
+    title: string;
+    content: string;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface MessageTemplateWritePayload {
+    title: string;
+    content: string;
+}

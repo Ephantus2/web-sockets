@@ -14,6 +14,7 @@ import {
   File,
   Download,
   CalendarClock,
+  FileText
 } from "lucide-react";
 
 import { useMessages } from "./useMessages";
@@ -39,6 +40,8 @@ import type { CreatePollPayload } from "./polls/pollTypes";
 
 import ScheduledMessagesPanel from "./ScheduledMessagesPanel";
 import { scheduledMessageService } from "./scheduledMessageService";
+
+import MessageTemplatesPanel from "./MessaeTemplatesPanel";
 interface MessagePanelProps {
   conversationId: number;
   onBack: () => void;
@@ -150,6 +153,11 @@ const MessagePanel = ({
 
   const [showScheduledMessages, setShowScheduledMessages] = useState(false);
   const [scheduledRefreshKey, setScheduledRefreshKey] = useState(0);
+
+  const [showMessageTemplates, setShowMessageTemplates] = useState(false)
+
+  const [templateToInsert, setTemplateToInsert] = useState<string | null>(null)
+
 
   // Restore read indicators from messages loaded through the rest API.
 
@@ -842,6 +850,16 @@ const MessagePanel = ({
           />
 
           <button
+          type="button"
+          onClick={() => setShowMessageTemplates((previous) => !previous)}
+          title="Message templates"
+          className={`rounded-lg p-2 transition hover:bg-slate-800 hover:text-white
+            ${showMessageTemplates ? "text-blue-400" : "text-slate-400"}`}
+          >
+            <FileText size={18} />
+          </button>
+
+          <button
             type="button"
             onClick={() => setShowScheduledMessages((previous) => !previous)}
             title="Scheduled messages"
@@ -904,6 +922,15 @@ const MessagePanel = ({
           refreshKey={scheduledRefreshKey}
           onClose={() => setShowScheduledMessages(false)}
         />
+      )}
+      {showMessageTemplates && (
+        <MessageTemplatesPanel
+        onClose={() => setShowMessageTemplates(false)}
+        onUseTemplate={(content) => {
+          setTemplateToInsert(content)
+          setShowMessageTemplates(false)
+        }}
+         />
       )}
       {showBookmarks && (
         <div className="border-b border-slate-800 bg-slate-900 p-4">
@@ -1740,6 +1767,8 @@ const MessagePanel = ({
         disabled={!isConnected}
         serverError={serverError}
         serverErrorId={serverErrorId}
+        templateToInsert={templateToInsert}
+        onTemplateInserted={() => setTemplateToInsert(null)}
       />
 
       {forwardingMessage && (

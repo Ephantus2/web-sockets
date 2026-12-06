@@ -1,7 +1,8 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from .models import (Conversation, Message, MessageEditHistory, MessageReaction, 
-                     MessageBookmark, MessageAttachment, ScheduledMessage)
+                     MessageBookmark, MessageAttachment, ScheduledMessage,
+                     MessageTemplate)
 
 User = get_user_model()
 
@@ -388,3 +389,36 @@ class ScheduledMessageWriteSerializer(serializers.Serializer):
         if value <= timezone.now():
             raise serializers.ValidationError("The scheduled time must be in the future.")
         return value
+
+
+class MessageTemplateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MessageTemplate
+
+        fields = [
+            "id",
+            "user",
+            "title",
+            "content",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "user",
+            "created_at",
+            "updated_at"
+        ]
+
+    def validate_title(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Template content cannot be empty."
+            )
+
+        return value
+
+    

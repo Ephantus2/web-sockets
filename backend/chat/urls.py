@@ -21,6 +21,8 @@ from .views import (
     PollCloseView,
     ScheduledMessageListCreateView,
     ScheduledMessageDetailView,
+    MessageTemplateListCreateView,
+    MessageTemplateDetailView
 )
 
 urlpatterns = [
@@ -44,5 +46,7 @@ urlpatterns = [
     path("conversations/<int:conversation_id>/polls/<int:poll_id>/vote/", PollVoteView.as_view(), name="poll-vote"),
     path("conversations/<int:conversation_id>/polls/<int:poll_id>/close/", PollCloseView.as_view(), name="poll-close"),
     path("conversations/<int:conversation_id>/scheduled-messages/", ScheduledMessageListCreateView.as_view(), name="scheduled-message-list-create"),
-    path("conversations/<int:conversation_id>/scheduled-messages/<int:scheduled_message_id>/", ScheduledMessageDetailView.as_view(), name="scheduled-message-detail")
+    path("conversations/<int:conversation_id>/scheduled-messages/<int:scheduled_message_id>/", ScheduledMessageDetailView.as_view(), name="scheduled-message-detail"),
+    path("message-templates/", MessageTemplateListCreateView.as_view(), name="message-template-list-create"),
+    path("message-templates/<int:template_id>/",MessageTemplateDetailView.as_view(), name="message-template-detail"),
 ]

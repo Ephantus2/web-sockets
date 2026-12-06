@@ -1,9 +1,13 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+from django.db import models
 from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_list_or_404, get_object_or_404
-from .models import Conversation, Message, MessageReaction, MessageEditHistory, MessageBookmark, MessageAttachment, Poll, PollOption, PollVote, ScheduledMessage
+from .models import (Conversation, Message, MessageReaction, 
+                     MessageEditHistory, MessageBookmark, MessageAttachment,
+                       Poll, PollOption, PollVote, ScheduledMessage,
+                       MessageTemplate)
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
@@ -16,6 +20,7 @@ from .serializers import (
     PollVoteSerializer,
     ScheduledMessageSerializer,
     ScheduledMessageWriteSerializer,
+    MessageTemplateSerializer
 )
 from .pagination import MessageCursorPagination
 
@@ -2303,3 +2308,91 @@ class ScheduledMessageDetailView(APIView):
             )
 
         return Response(serializer.data)
+
+class MessageTemplateListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        templates = MessageTemplate.objects.filter(
+            user=request.user,
+        )
+
+        search_query = request.query_params.get("search", "").strip()
+
+        if search_query:
+            templates = templates.filter(
+                models.Q(title__icontains=search_query) |
+                models.Q(content__icontains=search_query)
+            )
+
+        serializer = MessageTemplateSerializer(
+            templates,
+            many=True
+        )
+        return Response(serializer.data)
+
+    def post(self, request):
+        serializer = MessageTemplateSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        template = serializer.save(
+            user=request.user,
+        )
+
+        return Response(
+            MessageTemplateSerializer(template).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+class MessageTemplateDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_template(self, template_id, user):
+        return get_object_or_404(
+            MessageTemplate,
+            id=template_id,
+            user=user,
+        )
+
+    def get(self, request, template_id):
+        template = self.get_template(
+            template_id,
+            request.user
+        )
+
+        serializer = MessageTemplateSerializer(template)
+
+        return Response(serializer.data)
+
+    def patch(self, request, template_id):
+        template = self.get_template(
+            template_id,
+            request.user,
+        )
+
+        serializer = MessageTemplateSerializer(
+            template,
+            data=request.data,
+            partial=True,
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        serializer.save()
+
+        return Response(serializer.data)
+
+    def delete(self, request, template_id):
+        template = self.get_template(
+            template_id,
+            request.user,
+        )
+
+        template.delete()
+
+        return Response(
+            status=status.HTTP_204_NO_CONTENT
+        )

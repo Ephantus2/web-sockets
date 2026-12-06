@@ -18,6 +18,8 @@ interface MessageComposerProps {
   disabled?: boolean;
   serverError: ComposerServerError | null;
   serverErrorId: number;
+  templateToInsert?: string | null;
+  onTemplateInserted?: () => void;
 }
 
 function extractUrl(text: string): string | null {
@@ -39,6 +41,8 @@ function MessageComposer({
   disabled = false,
   serverError,
   serverErrorId,
+  templateToInsert,
+  onTemplateInserted
 }: MessageComposerProps) {
   const [content, setContent] = useState("");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -173,6 +177,15 @@ function MessageComposer({
       typingTimerRef.current = null;
     }, 2000);
   };
+
+  useEffect(() => {
+    if (templateToInsert === null || templateToInsert === undefined){
+      return
+    }
+
+    handleTyping(templateToInsert)
+    onTemplateInserted?.()
+      }, [templateToInsert])
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const newFiles = Array.from(event.target.files ?? []);

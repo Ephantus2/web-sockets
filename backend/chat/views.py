@@ -2,12 +2,12 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from django.db import models
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, IsAdminUser
 from django.shortcuts import get_list_or_404, get_object_or_404
 from .models import (Conversation, Message, MessageReaction, 
                      MessageEditHistory, MessageBookmark, MessageAttachment,
                        Poll, PollOption, PollVote, ScheduledMessage,
-                       MessageTemplate)
+                       MessageTemplate, MessageReport)
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
@@ -21,8 +21,12 @@ from .serializers import (
     ScheduledMessageSerializer,
     ScheduledMessageWriteSerializer,
     MessageTemplateSerializer,
-    MessageTranslationSerializer
+    MessageTranslationSerializer,
+    MessageReportCreateSerializer,
+    MessageReportSerializer,
+    MessageReportReviewSerializer
 )
+
 from .pagination import MessageCursorPagination
 from .translation import translate_text, TranslationError
 
@@ -2491,5 +2495,127 @@ class MessageTranslateView(APIView):
                 "target_language": target_language,
             },
 
+            status=status.HTTP_200_OK
+        )
+
+class MessageReportCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, message_id):
+        # 1. Retrieve the message
+
+        message = get_object_or_404(
+            Message.objects.select_related("conversation", "sender"),
+            id=message_id
+        )
+
+        # 2. Confirm the user belongs to the conversation.
+
+        if not message.conversation.participants.filter(
+            id=request.user.id
+        ).exists():
+            return Response(
+                {"error": "You cannot report messages from this conversation."},
+                status = status.HTTP_404_NOT_FOUND
+            )
+        # 3. Prevent reporting yourown message
+
+        if message.sender_id == request.user.id:
+            return Response(
+                {"error": "You cannot report your own message."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 4. Reject deleted or hidden messages.
+
+        if message.is_deleted or message.deleted_for.filter(
+            id=request.user.id
+        ).exists():
+            return Response(
+                {"error": "This message is no longer available."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 5 Validate the report information.
+
+        serializer = MessageReportCreateSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        # 6. Prevent duplicate reports.
+
+        report, created = MessageReport.objects.get_or_create(
+            message=message,
+            reporter=request.user,
+            defaults=serializer.validated_data
+        )
+
+        if not created:
+            return Response(
+                {"error": "You have already reported this message."},
+                status=status.HTTP_409_CONFLICT
+            )
+
+        return Response(
+            MessageReportSerializer(report).data,
+            status=status.HTTP_201_CREATED
+        )
+
+
+class MessageReportListView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+
+        reports = MessageReport.objects.select_related(
+            "message",
+            "reporter",
+            "reviewed_by"
+        )
+
+        # Optional status filtering.
+
+        report_status = request.query_params.get("status")
+
+        if report_status:
+            if report_status not in MessageReport.Status.values:
+                return Response(
+                    {"error": "Invalid report status."},
+                    status = status.HTTP_400_BAD_REQUEST
+                )
+
+            reports = reports.filter(status=report_status)
+        serializer = MessageReportSerializer(
+            reports,
+            many=True
+        )
+        return Response(serializer.data)
+
+class MessageReportReviewView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def patch(self, request, report_id):
+        report = get_object_or_404(
+            MessageReport,
+            id=report_id
+        )
+
+        serializer = MessageReportReviewSerializer(
+            report,
+            data=request.data,
+            partial=True
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        serializer.save(
+            reviewed_by=request.user,
+            reviewed_at = timezone.now()
+        )
+
+        return Response(
+            MessageReportSerializer(report).data,
             status=status.HTTP_200_OK
         )

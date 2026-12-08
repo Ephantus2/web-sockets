@@ -4,6 +4,9 @@ import { MessageCircle } from "lucide-react";
 import MessagePanel from "../features/chat/MessagePanel";
 import NotificationBell from "../features/notifications/NotificationBell";
 import { useConversations } from "../features/conversations/useConversations";
+import { Link } from "react-router-dom";
+import { ShieldCheck } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
 
 const ChatPage = () => {
     const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null)
@@ -20,15 +23,30 @@ const ChatPage = () => {
         setSelectedConversationId(conversationId)
     }
 
+    const { user } = useAuth();
+
  return (
     <main className="flex h-screen flex-col overflow-hidden bg-slate-950">
         {/* Application Header */}
         <header className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800 px-6">
             <div className="flex items-center gap-3">
                 <MessageCircle className="text-blue-400" size={25} />
-                <h1 className="text-lg font-bold text-white">TealTime Chat</h1>
+                <h1 className="text-lg font-bold text-white">RealTime Chat</h1>
             </div>
-            <NotificationBell onOpenConversation={setSelectedConversationId}/>
+            <div className="flex items-center gap-4">
+                {user?.is_staff && (
+                    <Link
+                    to="/moderation"
+                    className="flex items-center gap-2 rounded-lg border
+                    border-slate-700 px-3 py-2 text-sm text-slate-300 transition hover:border-blue-800 hover:text-white"
+                    >
+                        <ShieldCheck size={17} />
+                    Moderation
+                    </Link>
+                )}
+                <NotificationBell onOpenConversation={setSelectedConversationId}/>
+            </div>
+            
         </header>
 
         {/* Main Application Layout */}

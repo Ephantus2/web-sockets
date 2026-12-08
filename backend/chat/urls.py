@@ -23,7 +23,10 @@ from .views import (
     ScheduledMessageDetailView,
     MessageTemplateListCreateView,
     MessageTemplateDetailView,
-    MessageTranslateView
+    MessageTranslateView,
+    MessageReportCreateView,
+    MessageReportListView,
+    MessageReportReviewView,
 )
 
 urlpatterns = [
@@ -51,4 +54,7 @@ urlpatterns = [
     path("message-templates/", MessageTemplateListCreateView.as_view(), name="message-template-list-create"),
     path("message-templates/<int:template_id>/",MessageTemplateDetailView.as_view(), name="message-template-detail"),
     path("conversations/<int:conversation_id>/messages/<int:message_id>/translate/", MessageTranslateView.as_view(), name="message-translate"),
+    path("messages/<int:message_id>/reports/", MessageReportCreateView.as_view(), name="message-report-create"),
+    path("moderation/reports/", MessageReportListView.as_view(), name="message-report-list"),
+    path("moderation/reports/<int:report_id>/", MessageReportReviewView.as_view(), name="message-report-review")
 ]

@@ -547,3 +547,95 @@ class MessageTemplate(models.Model):
     def __str__(self):
         return f"{self.title} ({self.user})"
 
+class MessageReport(models.Model):
+    class Reason(models.TextChoices):
+        SPAM = "SPAM", "Spam"
+        HARRASMENT = "HARASSSMENT", "Harassment or bullying"
+        HATE_SPEECH = "HATE_SPEECH", "Hate speech"
+        INAPPROPRIATE = "INAPPROPRIATE", "Inapprepriate"
+        THREATS = "THREATS", "Threats or violence"
+        SCAM = "SCAM", "Scam or fraud"
+        OTHER = "OTHER", "Other"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        REVIEWED = "REVIEWED", "Reviewed"
+        DISMISSED = "DISMISSED", "Dismissed"
+        ACTION_TAKEN = "ACTION_TAKEN", "Action taken"
+
+    message = models.ForeignKey(
+        Message,
+        on_delete=models.CASCADE,
+        related_name="reports"
+    )
+
+    reporter = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="submitted_message_reports"
+    )
+
+    reason = models.CharField(
+        max_length=20,
+        choices=Reason.choices
+    )
+
+    explanation = models.TextField(
+        max_length=1000,
+        blank=True
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING
+    )
+
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_message_reports"
+    )
+
+    review_note = models.TextField(
+        max_length=1000,
+        blank=True
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    reviewed_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "reporter"],
+                name="unique_message_reporter"
+            )
+        ]
+
+        indexes = [
+            models.Index(
+                fields=["status", "-created_at"],
+                name="msg_report_status_idx"
+            ),
+            models.Index(
+                fields=["reporter", "-created_at"],
+                name="msg_reporter_user_idx"
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"Report #{self.id}: "
+            f"{self.reason} on message {self.message_id}"
+        )

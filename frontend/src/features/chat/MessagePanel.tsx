@@ -42,6 +42,7 @@ import ScheduledMessagesPanel from "./ScheduledMessagesPanel";
 import { scheduledMessageService } from "./scheduledMessageService";
 
 import MessageTemplatesPanel from "./MessageTemplatesPanel";
+import MessageReportPanel from "./MessageReportPanel";
 
 import {
   translationService,
@@ -111,6 +112,7 @@ const MessagePanel = ({
   const [editError, setEditError] = useState<string | null>(null);
   const [historyMessageId, setHistoryMessageId] = useState<number | null>(null);
   const [openActionMenuId, setOpenActionMenuId] = useState<number | null>(null);
+  const [reportMessageId, setReportMessageId] = useState<number | null>(null)
   const [bookmarkedMessages, setBookmarkedMessages] = useState<number[]>([]);
   const [showBookmarks, setShowBookmarks] = useState(false);
   const [savedMessages, setSavedMessages] = useState<Message[]>([]);
@@ -146,6 +148,7 @@ const MessagePanel = ({
   const [targetLanguage, setTargetLanguage] = useState<LanguageCode>("sw")
   const [translatingMessageId, setTranslatingMessageId] = useState<number | null>(null)
   const [translationError, setTranslationError] = useState<string | null>(null)
+
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -1640,6 +1643,14 @@ const MessagePanel = ({
                         disabled={!isConnected}
                       />
                       {
+                        reportMessageId === message.id && (
+                          <MessageReportPanel
+                          messageId={message.id}
+                          onClose={() => setReportMessageId(null)}
+                           />
+                        )
+                      }
+                      {
                         translationMessageId === message.id && (
                           <div className="mt-3 w-full rounded-xl border border-slate-700 bg-slate-900 p-3">
                             <div className="mb-3 flex items-center justify-between">
@@ -1809,6 +1820,19 @@ const MessagePanel = ({
                               >
                                 Translate message
                               </button>
+                              {!isOwnMessage && !message.is_deleted && (
+                                <button
+                                type="button"
+                                onClick={() => {
+                                  setReportMessageId(message.id)
+                                  setOpenActionMenuId(null)
+                                }}
+                                className="block w-full border-t border-slate-700
+                                px-3 py-2.5 text-left text-xs text-red-400 transition hover:bg-slate-800"
+                                >
+                                  Report Message
+                                </button>
+                              )}
                               <button
                                 onClick={() => {
                                   toggleBookmark(message.id);

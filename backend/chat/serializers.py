@@ -2,7 +2,7 @@ from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from .models import (Conversation, Message, MessageEditHistory, MessageReaction, 
                      MessageBookmark, MessageAttachment, ScheduledMessage,
-                     MessageTemplate)
+                     MessageTemplate, MessageReport)
 
 User = get_user_model()
 
@@ -460,3 +460,74 @@ class MessageTranslationSerializer(serializers.Serializer):
             )
 
         return attrs
+
+
+class MessageReportCreateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MessageReport
+
+        fields = [
+            "reason",
+            "explanation",
+        ]
+
+    def validate_explanation(self, value):
+        return value.strip()
+
+class MessageReportSerializer(serializers.ModelSerializer):
+    reporter = serializers.StringRelatedField(read_only=True)
+    reviewed_by = serializers.StringRelatedField(read_only=True)
+
+    message_content = serializers.CharField(
+        source="message.content",
+        read_only=True
+    )
+
+    message_sender = serializers.CharField(
+        source="message.sender.username",
+        read_only=True
+    )
+
+    conversation_id = serializers.IntegerField(
+        source="message.conversation_id",
+        read_only=True
+    )
+
+    class Meta:
+        model = MessageReport
+        fields = [
+            "id",
+            "message",
+            "message_content",
+            "message_sender",
+            "conversation_id",
+            "reporter",
+            "reason",
+            "explanation",
+            "status",
+            "reviewed_by",
+            "review_note",
+            "created_at",
+            "reviewed_at",
+        ]
+
+        read_only_fields = fields
+
+class MessageReportReviewSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MessageReport
+
+        fields = [
+            "status",
+            "review_note",
+        ]
+
+    def validate_status(self, value):
+        if value == MessageReport.Status.PENDING:
+            raise serializers.ValidationError(
+                "A reviewed report cannot be returned to pending status."
+            )
+
+        return value
+
+    

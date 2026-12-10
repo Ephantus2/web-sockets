@@ -11,9 +11,10 @@ from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from redis.exceptions import RedisError
 import time
+from django.db.models import Q
 
 from chat.models import Conversation
-from .models import UserPresence
+from .models import UserPresence, UserBlock
 from .presence import connection_key, redis_client
 
 User = get_user_model()
@@ -159,10 +160,43 @@ class UserPresenceView(APIView):
             ).values_list("user_id", flat=True)
         )
 
+        # Find users involved in a block withe the requester.
+        # Blocking works in both directions
+
+        blocked_by_requester = set(
+            UserBlock.objects.filter(
+                blocker=request.user,
+                blocked_id__in=user_ids
+            ).values_list("blocked_id", flat=True)
+        )
+
+        blocked_requester = set(
+    UserBlock.objects.filter(
+        blocked=request.user,
+        blocker_id__in=user_ids,
+    ).values_list("blocker_id", flat=True)
+)
+
+
+
+        blocked_user_ids = blocked_by_requester | blocked_requester
+
+        print(
+    "\nBLOCK DEBUG:",
+    {
+        "requester_id": request.user.id,
+        "requested_ids": user_ids,
+        "blocked_by_requester": blocked_by_requester,
+        "blocked_requester": blocked_requester,
+        "blocked_user_ids": blocked_user_ids,
+    }
+)
+
         allowed_user_ids = (
             shared_user_ids
             | public_online_ids
             | public_last_seen_ids
+            | blocked_user_ids
             | {request.user.id}
         )
 
@@ -203,22 +237,26 @@ class UserPresenceView(APIView):
                 #Determine wheather the requester can see online status.
 
                 can_see_online = (
-                    user_id == request.user.id or online_visibility == UserPresence.Visibility.EVERYONE
-                    or (
-                        online_visibility == UserPresence.Visibility.CONVERSATIONS and user_id in shared_user_ids
+                    user_id not in blocked_user_ids and (
+                        user_id == request.user.id
+                        or online_visibility == UserPresence.Visibility.EVERYONE
+                        or (
+                            online_visibility == UserPresence.Visibility.CONVERSATIONS
+                            and user_id in shared_user_ids
+                        )
                     )
                 )
 
                 # Determine wheather the requester can see last seen
 
                 can_see_last_seen = (
-                    user_id == request.user.id
-                    or last_seen_visibility ==
-                    UserPresence.Visibility.EVERYONE
-                    or (
-                        last_seen_visibility == 
-                        UserPresence.Visibility.CONVERSATIONS
-                        and user_id in shared_user_ids
+                    user_id not in blocked_user_ids and (
+                        user_id == request.user.id
+                        or last_seen_visibility == UserPresence.Visibility.EVERYONE
+                        or (
+                            last_seen_visibility == UserPresence.Visibility.CONVERSATIONS
+                            and user_id in shared_user_ids
+                        )
                     )
                 )
 
@@ -335,3 +373,96 @@ class UserPresenceSettingsView(APIView):
             "online_visibility": presence.online_visibility,
             "last_seen_visibility": presence.last_seen_visibility,
         })
+
+class UserBlockListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        blocks = UserBlock.objects.filter(
+            blocker=request.user
+        ).select_related("blocked")
+
+        results = [
+            {
+                "user_id": block.blocked.id,
+                "username": block.blocked.get_username(),
+                "display_name": (
+                    block.blocked.get_full_name()
+                    or
+                    block.blocked.get_username()
+                ),
+                "blocked_at": block.created_at,
+            }
+            for block in blocks
+        ]
+
+        return Response({"results": results})
+
+    def post(self, request):
+        user_id = request.data.get("user_id")
+
+        try:
+            user_id = int(user_id)
+
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "A valid user_id is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if user_id <= 0:
+            return Response(
+                {"error": "A valid user_id is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if user_id == request.user.id:
+            return Response(
+                {"error": "You cannot block yourself."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        blocked_user = User.objects.filter(
+            id=user_id
+        ).first()
+
+        if not blocked_user:
+            return Response(
+                {"error": "User not found."},
+                status = status.HTTP_404_NOT_FOUND
+            )
+
+        block, created = UserBlock.objects.get_or_create(
+            blocker=request.user,
+            blocked=blocked_user,
+        )
+
+        return Response(
+            {
+                "message": (
+                    "User blocked successfully."
+
+                    if created else "User is already blocked."
+                ),
+
+                "user_id": blocked_user.id,
+            },
+
+            status=(status.HTTP_201_CREATED
+                    if created else status.HTTP_200_OK
+                    ),
+        )
+
+class UserUnblockView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, user_id):
+        UserBlock.objects.filter(
+            blocker=request.user,
+            blocked_id=user_id
+        ).delete()
+
+        return Response(
+            {"message": "User unblocked successfully."},
+            status=status.HTTP_200_OK,
+        )

@@ -1,6 +1,8 @@
 
 from turtle import forward
 
+from accounts.models import UserBlock
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
@@ -2466,4 +2468,126 @@ class ChatAPITests(TestCase):
         self.assertEqual(
             MessageAttachment.objects.filter(message=message).count(), 0
         )
-        
+
+    def test_blocking_prevents_private_message_sending(self):
+        UserBlock.objects.create(
+            blocker=self.alice,
+            blocked=self.bob
+        )
+
+        self.client.force_authenticate(user=self.bob)
+
+        response = self.client.post(
+            f"/api/conversations/{self.conversation.id}/messages/",
+            {"content": "This should be blocked"},
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        self.assertFalse(
+            Message.objects.filter(
+                content="This should be blocked"
+            ).exists()
+        )
+
+    def test_blocking_prevents_private_conversation_creation(self):
+        UserBlock.objects.create(
+            blocker=self.alice,
+            blocked=self.bob,
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        initial_count = Conversation.objects.count()
+
+        response = self.client.post(
+            "/api/conversation/",
+            {
+                "name": "Private Chat",
+                "participants": [self.bob.id],
+
+            },
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        self.assertEqual(Conversation.objects.count(), initial_count)
+
+    def test_reverse_blocking_prevents_private_conversation_creation(self):
+        UserBlock.objects.create(
+            blocker=self.bob,
+            blocked=self.alice,
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            "/api/conversation/",
+            {
+                "name": "Private Chat",
+                "participants": [self.bob.id],
+            },
+
+            format="json"
+        )
+
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_blocking_does_not_prevent_group_conversation_creation(self):
+        UserBlock.objects.create(
+            blocker=self.alice,
+            blocked=self.bob
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            "/api/conversation/",
+            {
+                "name": "Group Chat",
+                "participants": [self.bob.id, self.charlie.id]
+
+            },
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        conversation = Conversation.objects.get(
+            id=response.data["id"]
+        )
+
+        self.assertSetEqual(
+            set(conversation.participants.values_list("id", flat=True)),
+                {self.alice.id, self.bob.id, self.charlie.id}
+        )
+
+    def test_blocking_does_not_hide_existing_message_history(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="An existing message"
+        )
+
+        UserBlock.objects.create(
+            blocker=self.alice,
+            blocked=self.bob
+        )
+
+        self.client.force_authenticate(user=self.bob)
+
+        response = self.client.get(
+            f"/api/conversations/{self.conversation.id}/messages/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        returned_ids = [
+            item["id"]
+            for item in response.data["results"]
+        ]
+
+        self.assertIn(message.id, returned_ids)

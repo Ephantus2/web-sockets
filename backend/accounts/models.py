@@ -40,3 +40,56 @@ class UserPresence(models.Model):
 
     def __str__(self):
         return f"Presence: {self.user}"
+
+class UserBlock(models.Model):
+    # The user who initiates the block.
+
+    blocker = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="blocks_created"
+    )
+
+    # The user being blocked.
+
+    blocked = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="blocks_received",
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+        constraints = [
+            # A user cannot block the same person twice
+
+            models.UniqueConstraint(
+                fields=["blocker", "blocked"],
+                name="unque_user_block",
+            ),
+
+            # A user cannot block themselves.
+
+            models.CheckConstraint(
+                condition=~models.Q(
+                    blocker=models.F("blocked")
+                ),
+
+                name = "prevent_self_block",
+            ),
+        ]
+
+        indexes = [
+            models.Index(
+                fields=["blocked", "blocker"],
+                name="block_reverse_lookup",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.blocker} blocked {self.blocked}"

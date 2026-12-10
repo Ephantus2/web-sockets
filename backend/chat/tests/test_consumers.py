@@ -3,6 +3,7 @@ from unittest.mock import patch, AsyncMock
 from asgiref.sync import async_to_sync
 from channels.db import database_sync_to_async
 
+from accounts.models import UserBlock
 from channels.testing import WebsocketCommunicator
 
 from django.contrib.auth import get_user_model
@@ -902,4 +903,68 @@ class ChatConsumerTests(TransactionTestCase):
     
             await communicator.disconnect()
     
+        async_to_sync(run_test)()
+
+    def test_blocked_user_cannot_connect_to_private_conversation(self):
+        UserBlock.objects.create(
+            blocker=self.alice,
+            blocked=self.bob,
+        )
+
+        token = self.get_token(self.bob)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers=[
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            connected, _ = await communicator.connect()
+
+            self.assertFalse(connected)
+
+            await communicator.disconnect()
+
+        async_to_sync(run_test)()
+
+    def test_blocking_does_not_prevent_group_chat_connection(self):
+        UserBlock.objects.create(
+            blocker=self.alice,
+            blocked=self.bob,
+        )
+
+        # Adding Charlie makes this a group conversation
+
+        self.conversation.participants.add(self.charlie)
+
+        token = self.get_token(self.bob)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers=[
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Group connection rejected. Close code: {close_code}"
+            )
+
+            response = await communicator.receive_json_from()
+
+            self.assertEqual(
+                response["type"],
+                "connection_established"
+            )
+
+            await communicator.disconnect()
+
         async_to_sync(run_test)()

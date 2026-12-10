@@ -33,7 +33,8 @@ from .translation import translate_text, TranslationError
 from django.contrib.postgres.search import SearchVector, SearchQuery, SearchRank
 from rest_framework.exceptions import ValidationError
 
-from django.db.models import Count, OuterRef, Subquery, IntegerField, Value, Prefetch
+from django.db.models import (Count, OuterRef, Subquery, IntegerField,
+                               Value, Prefetch, Q)
 from django.db.models.functions import Coalesce
 from channels.layers import get_channel_layer
 
@@ -56,6 +57,8 @@ from io import BytesIO
 import os
 from django.utils.text import get_valid_filename
 
+from accounts.models import UserBlock
+
 import ipaddress
 import socket
 import re
@@ -69,8 +72,23 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 from rest_framework.throttling import ScopedRateThrottle
 
+from django.contrib.auth import get_user_model
+
+User = get_user_model()
+
 
 logger = logging.getLogger(__name__)
+
+def users_have_block_between(user_a, user_b):
+    """
+    Return True if either user has blocked
+    the other.
+    """
+
+    return UserBlock.objects.filter(
+        Q(blocker=user_a, blocked=user_b)
+        | Q(blocker=user_b, blocked=user_a)
+    ).exists()
 
 class ConversationListCreateView(APIView):
     permission_classes=[IsAuthenticated]
@@ -97,6 +115,36 @@ class ConversationListCreateView(APIView):
         )
 
         if serializer.is_valid():
+            # Include the creator when checking conversation participants.
+
+            participant_ids = {
+                participant.id
+                for participant in serializer.validated_data["participants"]
+            }
+
+            participant_ids.add(request.user.id)
+
+            # Apply blocking restrictions to one-to-one conversations.
+
+            if len(participant_ids) == 2:
+                other_user_id = next(
+                    user_id
+                    for user_id in participant_ids
+                    if user_id != request.user.id
+                )
+
+                if UserBlock.objects.filter(
+                    Q(blocker=request.user, blocked_id=other_user_id)
+                    | Q(blocker_id=other_user_id, blocked=request.user)
+                ).exists():
+                    return Response(
+                        {
+                            "error": "You cannot create a private conversation with this user."
+                        },
+
+                        status=status.HTTP_403_FORBIDDEN
+                    )
+
             conversation = serializer.save()
 
             # Ensure the creator is a participant
@@ -172,6 +220,26 @@ class MessageListCreateView(APIView):
             pk=conversation_id,
             participants=request.user
         )
+
+        # Check blocking restrictions in one to one conversations
+
+        other_participants = list(
+            conversation.participants.exclude(
+                id=request.user.id
+            ).values_list("id", flat=True)
+        )
+
+        if len(other_participants) == 1:
+            if users_have_block_between(
+                request.user,
+                User.objects.get(id=other_participants[0])
+            ):
+                return Response(
+                    {
+                        "error": "Messaging is unavailable because of a blocking restriction."
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
         # Identify tge message being replied to, if provided.
 
         reply_to_id = request.data.get("reply_to")

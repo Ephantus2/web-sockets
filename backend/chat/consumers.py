@@ -21,6 +21,9 @@ from .rate_limit import (
     RateLimitBackendUnavailable,
 )
 
+from django.db.models import Q
+from accounts.models import UserBlock
+
 logger = logging.getLogger(__name__)
 
 @database_sync_to_async
@@ -28,6 +31,41 @@ def is_conversation_participant(conversation_id, user):
     return Conversation.objects.filter(
         id=conversation_id,
         participants=user
+    ).exists()
+
+@database_sync_to_async
+def is_blocked_in_private_conversation(conversation_id, user):
+    """
+    Check whether either participant has blocked the other.
+    Group conversations are not affected.
+    """
+
+    conversation = Conversation.objects.filter(
+        id=conversation_id,
+        participants=user,
+    ).first()
+
+    if conversation is None:
+        return False
+
+    other_user_ids = list(
+        conversation.participants.exclude(
+            id=user.id
+        ).values_list(
+            "id",
+            flat=True
+        )
+    )
+
+    # Only enforce blocking in one-to-one conversations.
+    if len(other_user_ids) != 1:
+        return False
+
+    other_user_id = other_user_ids[0]
+
+    return UserBlock.objects.filter(
+        Q(blocker_id=user.id, blocked_id=other_user_id)
+        | Q(blocker_id=other_user_id, blocked_id=user.id)
     ).exists()
 
 @database_sync_to_async
@@ -90,6 +128,28 @@ def save_message(
                 Conversation,
                 id=conversation_id
             )
+
+            # Final protection before creating a message.
+
+            other_user_ids = list(
+                conversation.participants.exclude(
+                    id=user.id
+                ).values_list("id", flat=True)
+            )
+
+            if len(other_user_ids) == 1:
+                is_blocked = UserBlock.objects.filter(
+                    Q(blocker=user, blocked_id=other_user_ids[0])
+                    | Q(blocker_id=other_user_ids[0], blocked=user)
+                ).exists()
+
+                if is_blocked:
+                    return {
+                        "error": (
+                            "Messaging is unavailable because "
+                            "of a blocking restriction."
+                        )
+                    }
 
             reply_to_message = None
 
@@ -286,6 +346,28 @@ def get_missed_messages(conversation_id, user, last_message_id):
     if not is_member:
         return None
 
+    # Do not synchronize messages from a blocked private conversation.
+
+    other_user_ids = list(
+        Conversation.objects.filter(
+            id=conversation_id
+        ).exclude(
+            participants=user
+        ).values_list(
+            "participants__id",
+            flat=True
+        )
+    )
+
+    if len(other_user_ids) == 1:
+        is_blocked = UserBlock.objects.filter(
+            Q(blocker=user, blocked_id=other_user_ids[0])
+            | Q(blocker_id=other_user_ids[0], blocked=user)
+        ).exists()
+
+        if is_blocked:
+            return None
+
     # Retrieve messages created after the client's last received message.
 
     messages = list(Message.objects.filter(
@@ -353,6 +435,20 @@ class ChatConsumer(AsyncWebsocketConsumer):
             await self.close(code=4403)
             return
 
+        # reject blocked one-to-one conversations.
+
+        is_blocked = await is_blocked_in_private_conversation(
+            self.conversation_id,
+            self.user
+        )
+
+        if is_blocked:
+            await self.close(
+                code=4403
+            )
+
+            return
+
         await self.channel_layer.group_add(
             self.room_group_name,
             self.channel_name
@@ -382,6 +478,18 @@ class ChatConsumer(AsyncWebsocketConsumer):
             }))
             return
         message_type = data.get("type", "message")
+
+        # Recheck blocking for every interaction.
+        # This also protects connections established before a block was created.
+
+        is_blocked = await is_blocked_in_private_conversation(
+            self.conversation_id,
+            self.user
+        )
+
+        if is_blocked:
+            await self.close(code=4403)
+            return
 
         client_message_id = data.get("client_message_id")
 

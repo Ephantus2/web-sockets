@@ -4,6 +4,8 @@ import ProtectedRoute from "./components/ProtectedRoute"
 import { useAuth } from "./context/AuthContext"
 import ChatPage from "./pages/ChatPage"
 import ModerationPage from "./features/chat/ModerationPage"
+import { PresenceProvider } from "./context/PresenceContext"
+import PresenceSettingsPage from "./features/presence/presenceSettingsPage"
 
 function AppRoutes() {
 
@@ -19,6 +21,8 @@ function AppRoutes() {
             <ModerationPage />
             : <Navigate to="dashboard" replace />
           } />
+          <Route path="/settings/privacy"
+          element={<PresenceSettingsPage />} />
         </Route>
 
         <Route path="/" element={
@@ -34,7 +38,9 @@ function AppRoutes() {
 function App() {
   return (
     <BrowserRouter>
-      <AppRoutes />
+      <PresenceProvider>
+        <AppRoutes />
+      </PresenceProvider>
     </BrowserRouter>
   );
 }

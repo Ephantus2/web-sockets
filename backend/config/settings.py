@@ -311,6 +311,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30.0,
         "args": (50,),
     },
+
+    "cleanup-stale-presence-connections-every-15-seconds": {
+        "task": "accounts.tasks.cleanup_stale_presence_connections",
+        "schedule": 15.0,
+    },
 }
 
 # production  security

@@ -3,6 +3,7 @@ import { MessageCircle, RefreshCw, Users } from "lucide-react";
 import { conversationService } from "./conversationService";
 import { useCallback, useEffect, useState } from "react";
 import type { UnreadConversation, Conversation } from "./types";
+import { usePresence } from "../../context/PresenceContext";
 
 
 interface ConversationListProps {
@@ -15,6 +16,19 @@ interface ConversationListProps {
   refreshConversations: () => void
 }
 
+function formatLastSeen(value: string): string {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())){
+    return ""
+  }
+
+  return date.toLocaleString([], {
+    dateStyle: "medium",
+    timeStyle: "short",
+  })
+}
+
 const ConversationList = ({
   selectedConversationId,
   onSelectConversation,
@@ -23,6 +37,8 @@ const ConversationList = ({
   error,
   refreshConversations
 }: ConversationListProps) => {
+
+  const { presence } = usePresence()
 
   const [unreadCounts, setUnreadCounts] = useState<UnreadConversation[]>([]);
 
@@ -113,9 +129,39 @@ const ConversationList = ({
                   <p className="truncate text-sm font-semi-bold text-white">
                     {conversation.name || `Conversation ${conversation.id}`}
                   </p>
-                  <p className="mt-1 text-xs text-slate-400">
-                    {conversation.participants.length} participants
-                  </p>
+                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  {conversation.participant_details.map((participant) => {
+                    const status = presence[participant.id]
+
+                    return (
+                      <span
+                      key={participant.id}
+                      className="inline-flex items-center gap-1 text-xs text-slate-400"
+                      >
+                        <span>{participant.display_name}</span>
+
+                        {status?.online === true && (
+                          <>
+                          <span className="h-2 w-2 rounded-full bg-green-500" />
+                          <span className="text-green-400">Online</span>
+                          </>
+                        )}
+
+                        {status?.online === false && (
+                          <>
+                          <span className="h-2 w-2 rounded-full bg-slate-500" />
+                          {status.last_seen && (
+                            <span>
+                              {formatLastSeen(status.last_seen)}
+                            </span>
+                          )}
+                          </>
+                        )}
+
+                      </span>
+                    )
+                  })}
+                 </div>
                 </div>
                 {unreadCount > 0 && (
                     <span className="flex h-6 min-w-6 shrink-0 items-center

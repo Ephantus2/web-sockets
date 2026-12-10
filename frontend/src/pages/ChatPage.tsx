@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useState, useMemo, useEffect } from "react";
+import { usePresence } from "../context/PresenceContext";
 import ConversationList from "../features/conversations/ConversationList";
 import { MessageCircle } from "lucide-react";
 import MessagePanel from "../features/chat/MessagePanel";
 import NotificationBell from "../features/notifications/NotificationBell";
 import { useConversations } from "../features/conversations/useConversations";
 import { Link } from "react-router-dom";
-import { ShieldCheck } from "lucide-react";
+import { ShieldCheck, Settings } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 
 const ChatPage = () => {
@@ -24,6 +25,23 @@ const ChatPage = () => {
     }
 
     const { user } = useAuth();
+
+    const { loadPresence } = usePresence();
+
+    const participantIds = useMemo(
+        () => [
+            ...new Set(
+                conversations.flatMap(
+                    (conversation) => conversation.participants
+                )
+            ),
+        ],
+        [conversations]
+    )
+
+    useEffect(() => {
+        loadPresence(participantIds)
+    }, [participantIds, loadPresence])
 
  return (
     <main className="flex h-screen flex-col overflow-hidden bg-slate-950">
@@ -44,6 +62,14 @@ const ChatPage = () => {
                     Moderation
                     </Link>
                 )}
+                <Link
+                to="/settings/privacy"
+                className="flex items-center gap-2 rounded-lg border border-slate-700
+                px-3 py-2 text-sm text-slate-300 transition hover:border-blue-800 hover:text-white"
+                >
+                    <Settings size={17} />
+                    Privacy
+                </Link>
                 <NotificationBell onOpenConversation={setSelectedConversationId}/>
             </div>
             

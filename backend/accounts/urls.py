@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import AdminBootstrapView, CurrentUserView
+from .views import AdminBootstrapView, CurrentUserView, UserPresenceView, UserPresenceSettingsView
 
 urlpatterns = [
     path(
@@ -11,5 +11,15 @@ urlpatterns = [
         "me/",
         CurrentUserView.as_view(),
         name="current-user"
+    ),
+    path(
+        "presence/",
+        UserPresenceView.as_view(),
+        name="user-presence"
+    ),
+    path(
+        "presence/settings/",
+        UserPresenceSettingsView.as_view(),
+        name="user-presence-settings"
     ),
 ]

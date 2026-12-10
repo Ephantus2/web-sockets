@@ -7,10 +7,23 @@ from .models import (Conversation, Message, MessageEditHistory, MessageReaction,
 User = get_user_model()
 
 class ConversationSerializer(serializers.ModelSerializer):
+    participant_details = serializers.SerializerMethodField()
     participants = serializers.PrimaryKeyRelatedField(
         many=True,
         queryset=User.objects.all()
     )
+
+    def get_participant_details(self, obj):
+        return [
+            {
+                "id": participant.id,
+                "diaplay_name": (
+                    participant.get_full_name()
+                    or participant.get_username()
+                ),
+            }
+            for participant in obj.participants.all()
+        ]
     class Meta:
         model = Conversation
 
@@ -18,6 +31,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "participants",
+            "participant_details",
             "created_at",
             "updated_at"
         ]

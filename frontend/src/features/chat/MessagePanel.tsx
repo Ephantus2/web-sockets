@@ -14,7 +14,8 @@ import {
   File,
   Download,
   CalendarClock,
-  FileText
+  FileText,
+  UserX,
 } from "lucide-react";
 
 import { useMessages } from "./useMessages";
@@ -50,6 +51,8 @@ import {
   type LanguageCode,
   type TranslationResponse,
 } from "./translationService"
+
+import { blockingService } from "../presence/blockingService";
 interface MessagePanelProps {
   conversationId: number;
   onBack: () => void;
@@ -885,6 +888,39 @@ const MessagePanel = ({
     };
     fetchBookmarks();
   }, []);
+ 
+  const currentConversation = conversations.find(
+    (conversation) => conversation.id === conversationId,
+  )
+
+  const isPrivateConversation = currentConversation?.participants.length === 2
+
+  const otherParticipant = currentConversation?.participant_details.find(
+    (participant) => participant.id !== user?.id
+  )
+
+  const handleBlockUser = async () => {
+    if (!otherParticipant || !isPrivateConversation) return
+
+    const confirmed = window.confirm(
+      `Are you sure you want to block ${otherParticipant.display_name}?
+      They will no longer be able to send you private messages.`,
+    )
+
+    if (!confirmed) return
+
+    try {
+      await blockingService.blockUser(otherParticipant.id)
+
+      window.alert(`${otherParticipant.display_name} has been blocked.`)
+
+      onBack()
+    } catch (error) {
+      console.error("Failed to unblock user:", error);
+
+      window.alert("Unable to block this user. Please try again.")
+    }
+  }
 
   return (
     <div className="flex h-full flex-col bg-slate-950">
@@ -922,6 +958,19 @@ const MessagePanel = ({
             className={`h-2.5 w-2.5 rounded-full ${isConnected ? "bg-green-500" : "bg-yellow-500"}`}
             title={isConnected ? "Connected" : "Disconnected"}
           />
+
+          {isPrivateConversation && otherParticipant && (
+            <button
+            type="button"
+            onClick={handleBlockUser}
+            title={`Block ${otherParticipant.display_name}`}
+            className="flex items-center gap-2 rounded-lg px-3
+            py-2 text-xs font-medium text-red-400 transition hover:bg-red-500/10 hover:text-red-300"
+            >
+              <UserX size={16} />
+              <span>Block User</span>
+            </button>
+          )}
 
           <button
           type="button"

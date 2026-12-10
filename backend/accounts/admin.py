@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import UserPresence
+from .models import UserPresence, UserBlock
 
 # Register your models here.
 
@@ -27,3 +27,5 @@ class UserPresenceAdmin(admin.ModelAdmin):
         "last_seen",
         "updated_at"
     )
+
+admin.site.register(UserBlock)

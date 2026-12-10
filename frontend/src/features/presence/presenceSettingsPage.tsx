@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ShieldCheck, UserX } from "lucide-react";
 
 import { presenceSettingsService, type  PresenceSettings, type PresenceVisibility } from "./presenceSettingsService";
+import { blockingService, type BlockedUser } from "./blockingService";
 
 const visibilityOptions: {
     value: PresenceVisibility;
@@ -34,6 +35,13 @@ const PresenceSettingsPage = () => {
     const [error, setError] = useState("")
     const [success, setSuccess] = useState("")
 
+    const [blockedUsers, setBlockedUsers] = useState<BlockedUser[]>([])
+    const [loadingBlockedUsers, setLoadingBlockedUsers] = useState(true)
+    const [unbloackingUserId, setUnblockingUserId] = useState<number | null>(null)
+    const [blockError, setBlockError] = useState("")
+    const [blockSuccess, setBlockSuccess] = useState("")
+
+
     useEffect(() => {
         const loadSettings = async () => {
             try {
@@ -48,6 +56,20 @@ const PresenceSettingsPage = () => {
         };
 
         loadSettings()
+    }, [])
+
+    useEffect(() => {
+        const loadBlockedUsers = async () => {
+            try {
+                const users = await blockingService.getBlockedUsers();
+                setBlockedUsers(users)
+            } catch {
+                setBlockError("Unable to load blocked users.")
+            } finally {
+                setLoadingBlockedUsers(false)
+            }
+        }
+        loadBlockedUsers()
     }, [])
 
     const updateField = (
@@ -82,6 +104,26 @@ const PresenceSettingsPage = () => {
             setError("Failed to save your privacy settings.")
         } finally {
             setSaving(false)
+        }
+    }
+
+    const handleUnblock = async (userId: number) => {
+        setUnblockingUserId(userId);
+        setBlockError("");
+        setBlockSuccess("");
+
+        try {
+            await blockingService.unblockUser(userId);
+
+            setBlockedUsers((currentUsers) => currentUsers.filter(
+                (user) => user.user_id !== userId
+            ))
+
+            setBlockSuccess("User unblocked successfully.")
+        } catch {
+            setBlockError("Failed to unblock this user. Please try again.")
+        } finally {
+            setUnblockingUserId(null)
         }
     }
 
@@ -223,6 +265,79 @@ const PresenceSettingsPage = () => {
                             </label>
                         ))}
                     </div>
+                </section>
+
+                {/* Blocked users */}
+
+                <section className="mb-6 rounded-xl border border-slate-800 bg-slate-900 p-6">
+                    <div className="flex items-center gap-3">
+                        <UserX size={22}  className="text-red-400"/>
+                        <div>
+                            <h2 className="text-lg font-semibold">
+                                Blocked Users
+                            </h2>
+                            <p className="mt-1 text-sm text-slate-400">Manage people you have blocked. </p>
+
+                        </div>
+                    </div>
+
+                    {
+                        blockError && (
+                            <p className="mt-4 text-sm text-red-400">
+                                {blockError}
+                            </p>
+                        )
+                    }
+
+                    {blockSuccess && (
+                        <p className="mt-4 text-sm text-green-400">{blockSuccess}</p>
+
+                    )}
+
+                    {loadingBlockedUsers ? (
+                        <p className="mt-5 text-sm text-slate-400">
+                            Loading blocked users...
+                        </p>
+                        ): blockedUsers.length === 0 ? (
+                            <p className="mt-5 text-sm text-slate-400">
+                                You haven't blocked anyone.
+                            </p>
+                        ) : (
+                            <div className="mt-5 text-sm text-slate-400">
+                                {blockedUsers.map((user) => (
+                                    <div
+                                    key={user.user_id}
+                                    className="flex items-center justify-between gap-4
+                                    rounded-lg border border-slate-800 p-4"
+                                    >
+                                        <div className="min-w-0">
+                                            <p className="truncate font-medium">
+                                                {user.display_name}
+                                            </p>
+                                            <p className="text-sm text-slate-400">
+                                                @{user.username}
+                                            </p>
+
+                                            <p className="mt-1 text-xs text-slate-500">
+                                                Blocked on{" "}
+                                                {new Date(user.blocked_at).toLocaleDateString()}
+                                            </p>
+
+                                        </div>
+                                        <button
+                                        onClick={() => handleUnblock(user.user_id)}
+                                        disabled = {unbloackingUserId === user.user_id}
+                                        className="shrink-0 rounded-lg border border-red-500/10 px-4 py-2
+                                        font-medium text-red-400 transition hover:bg-red-500/10 disabled:cursor-not-allowed
+                                        disabled:opacity-50"
+                                        >
+                                            {unbloackingUserId === user.user_id ? "Unblocking..." : "Unblock"}
+                                        </button>
+
+                                    </div>
+                                ))}
+                            </div>
+                        )}
                 </section>
 
                 {/* feed back */}

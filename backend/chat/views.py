@@ -7,7 +7,7 @@ from django.shortcuts import get_list_or_404, get_object_or_404
 from .models import (Conversation, Message, MessageReaction, 
                      MessageEditHistory, MessageBookmark, MessageAttachment,
                        Poll, PollOption, PollVote, ScheduledMessage,
-                       MessageTemplate, MessageReport)
+                       MessageTemplate, MessageReport, ConversationMute)
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
@@ -171,6 +171,70 @@ class ConversationDetailView(APIView):
 
         serializer = ConversationSerializer(conversation)
         return Response(serializer.data)
+
+class ConversationMuteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_conversation(self, request, conversation_id):
+        return get_object_or_404(
+            Conversation,
+            id=conversation_id,
+            participants=request.user
+        )
+
+    def get(self, request, conversation_id):
+        conversation = self.get_conversation(
+            request,
+            conversation_id
+        )
+
+        is_muted = ConversationMute.objects.filter(
+            user=request.user,
+            conversation=conversation
+        ).exists()
+
+        return Response({
+            "conversation_id": conversation.id,
+            "is_muted": is_muted
+        })
+
+    def post(self, request, conversation_id):
+        conversation = self.get_conversation(
+            request, conversation_id
+        )
+
+        mute, created = ConversationMute.objects.get_or_create(
+            user=request.user,
+            conversation=conversation
+        )
+
+        return Response({
+            "message": (
+                "Conversation muted successfully."
+                if created else "Conversation is already muted."
+            ),
+
+            "conversation_id": conversation.id,
+
+            "is_muted": True
+        }, status=status.HTTP_200_OK)
+
+    def delete(self, request, conversation_id):
+        conversation = self.get_conversation(
+            request,
+            conversation_id
+        )
+
+        ConversationMute.objects.filter(
+            user=request.user,
+            conversation=conversation
+        ).delete()
+
+        return Response({
+            "message": "Conversation unmuted successfully.",
+            "conversation_id": conversation.id,
+            "is_muted": False
+        }, status=status.HTTP_200_OK)
 
 class MessageListCreateView(APIView):
     permission_classes=[IsAuthenticated]

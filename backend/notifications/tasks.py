@@ -9,7 +9,7 @@ from django.utils import timezone
 from channels.layers import get_channel_layer
 from asgiref.sync import async_to_sync
 
-from chat.models import Message
+from chat.models import Message, ConversationMute
 from .models import Notification, NotificationOutbox
 
 import logging
@@ -82,6 +82,20 @@ def create_message_notifications(message_id, recipient_ids, outbox_id=None):
             "conversation"
         ).get(id=message_id)
 
+        muted_user_ids = set(
+            ConversationMute.objects.filter(
+                conversation=message.conversation,
+                user_id__in=recipient_ids,
+
+            ).values_list("user_id", flat=True)
+        )
+
+        eligible_recipient_ids = [
+            recipient_id
+            for recipient_id in recipient_ids
+            if recipient_id not in muted_user_ids
+        ]
+
         notifications = []
 
         # Create or retrieve notifications transactionally.
@@ -89,7 +103,7 @@ def create_message_notifications(message_id, recipient_ids, outbox_id=None):
         with transaction.atomic():
 
             for recipient in User.objects.filter(
-                id__in=recipient_ids
+                id__in=eligible_recipient_ids
             ):
 
                 notification, created = Notification.objects.get_or_create(
@@ -107,35 +121,36 @@ def create_message_notifications(message_id, recipient_ids, outbox_id=None):
                 notifications.append(notification)
 
         # STEP 3: Broadcast notifications through WebSockets.
+        if notifications:
 
-        channel_layer = get_channel_layer()
-
-        if channel_layer is None:
-            raise RuntimeError(
-                "Could not connect to the channel layer."
-            )
-
-        for notification in notifications:
-
-            event = {
-                "id": notification.id,
-                "sender": str(notification.sender),
-                "notification_type": notification.notification_type,
-                "title": notification.title,
-                "message": notification.message,
-                "conversation": message.conversation_id,
-                "is_read": notification.is_read,
-                "created_at": notification.created_at.isoformat()
-            }
-
-            async_to_sync(channel_layer.group_send)(
-                f"user_{notification.recipient_id}_notifications",
-                {
-                    "type": "notification_message",
-                    "notification": event
-                }
-            )
-
+                channel_layer = get_channel_layer()
+        
+                if channel_layer is None:
+                    raise RuntimeError(
+                        "Could not connect to the channel layer."
+                    )
+        
+                for notification in notifications:
+                
+                    event = {
+                        "id": notification.id,
+                        "sender": str(notification.sender),
+                        "notification_type": notification.notification_type,
+                        "title": notification.title,
+                        "message": notification.message,
+                        "conversation": message.conversation_id,
+                        "is_read": notification.is_read,
+                        "created_at": notification.created_at.isoformat()
+                    }
+        
+                    async_to_sync(channel_layer.group_send)(
+                        f"user_{notification.recipient_id}_notifications",
+                        {
+                            "type": "notification_message",
+                            "notification": event
+                        }
+                    )
+        
         # STEP 4: Mark the event as successfully completed.
 
         if outbox_id is not None:

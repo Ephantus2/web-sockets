@@ -25,6 +25,39 @@ class Conversation(models.Model):
     def __str__(self):
         return self.name or f"Conversation {self.id}"
 
+class ConversationMute(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="conversation_mutes"
+    )
+
+    conversation = models.ForeignKey(
+        Conversation,
+        on_delete=models.CASCADE,
+        related_name="mutes"
+    )
+
+    muted_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "conversation"],
+                name="unique_user_conversation_mute"
+            )
+        ]
+
+        ordering = ["-muted_at"]
+
+    def __str__(self):
+        return (
+            f"{self.user} muted "
+            f"conversation {self.conversation_id}"
+        )
+
 class Message(models.Model):
     conversation = models.ForeignKey(
         Conversation,

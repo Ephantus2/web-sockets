@@ -1,6 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
-from chat.models import Conversation, Message
+from chat.models import Conversation, Message, ConversationMute
 from notifications.models import Notification, NotificationOutbox
 from notifications.tasks import create_message_notifications, dispatch_pending_notification_outbox
 
@@ -738,3 +738,131 @@ class NotificationOutboxTests(TestCase):
 
         self.assertEqual(self.outbox.attempts, 10)
         self.assertIsNone(self.outbox.completed_at)
+
+    @patch("notifications.tasks.get_channel_layer")
+    def test_muted_recipient_receives_no_notification(
+        self,
+        mock_get_channel_layer
+    ):
+        ConversationMute.objects.create(
+            user=self.bob,
+            conversation=self.conversation
+        )
+
+        result = create_message_notifications(
+            self.message.id,
+            [self.bob.id],
+            self.outbox.id
+        )
+
+        self.assertEqual(result, 0)
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.bob,
+                source_message=self.message
+            ).exists()
+        )
+
+        # No Websocket broadcast should be attempted.
+
+        mock_get_channel_layer.assert_not_called()
+
+        self.outbox.refresh_from_db()
+
+        # The event should still complete successfully
+
+        self.assertIsNotNone(self.outbox.completed_at)
+        self.assertIsNone(self.outbox.failed_at)
+        self.assertIsNone(self.outbox.processing_at)
+
+    @patch("notifications.tasks.get_channel_layer")
+    @patch("notifications.tasks.async_to_sync")
+    def test_muting_one_recipient_does_not_affect_other_recipients(
+        self,
+        mock_async_to_sync,
+        mock_get_channel_layer
+    ):
+        charlie = User.objects.create_user(
+            username="Charlie",
+            password="testpassword123"
+        )
+
+        self.conversation.participants.add(charlie)
+
+        ConversationMute.objects.create(
+            user=self.bob,
+            conversation=self.conversation
+        )
+
+        mock_channel_layer = Mock()
+
+        mock_get_channel_layer.return_value = mock_channel_layer
+
+        mock_send = Mock()
+        mock_async_to_sync.side_effect = lambda function: mock_send
+
+        result = create_message_notifications(
+            self.message.id,
+            [self.bob.id, charlie.id],
+            self.outbox.id
+        )
+
+        self.assertEqual(result, 1)
+
+        # Bob must not receive a notification.
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.bob,
+                source_message=self.message
+            ).exists()
+        )
+
+        # Charlie must still receive one
+
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=charlie,
+                source_message=self.message
+            ).exists()
+        )
+
+        # Only one WebSocket notification should be sent
+
+        self.assertEqual(mock_send.call_count, 1)
+        self.outbox.refresh_from_db()
+
+        self.assertIsNotNone(self.outbox.completed_at)
+
+    def test_mute_added_after_outbox_creation_suppresses_delivery(self):
+
+        # The outbox event was already created in setUp()
+
+        self.assertIsNotNone(self.outbox.id)
+
+        # Bob mutes the conversation after the event exists
+
+        ConversationMute.objects.create(
+            user=self.bob,
+            conversation=self.conversation
+        )
+
+        result = create_message_notifications(
+            self.message.id,
+            self.outbox.recipient_ids,
+            self.outbox.id
+        )
+
+        self.assertEqual(result, 0)
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.bob,
+                source_message=self.message
+            ).exists()
+        )
+
+        self.outbox.refresh_from_db()
+
+        self.assertIsNotNone(self.outbox.completed_at)

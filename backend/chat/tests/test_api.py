@@ -8,7 +8,7 @@ from django.test import TestCase, override_settings
 
 from rest_framework.test import APIClient
 
-from chat.models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark, MessageAttachment
+from chat.models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark, MessageAttachment, ConversationMute
 from notifications.models import Notification, NotificationOutbox
 
 from unittest.mock import mock_open, patch
@@ -2591,3 +2591,101 @@ class ChatAPITests(TestCase):
         ]
 
         self.assertIn(message.id, returned_ids)
+
+    def test_user_can_mute_conversation(self):
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/conversations/{self.conversation.id}/mute/"
+        )
+
+        self.assertEqual(
+            response.status_code, 200
+        )
+
+        self.assertTrue(response.data["is_muted"])
+
+        self.assertTrue(
+            ConversationMute.objects.filter(
+                user=self.alice,
+                conversation=self.conversation
+            ).exists()
+        )
+
+    def test_repeated_mute_requests_do_not_create_duplicates(self):
+        self.client.force_authenticate(user=self.alice)
+
+        url = f"/api/conversations/{self.conversation.id}/mute/"
+
+        first_response = self.client.post(url)
+
+        second_response = self.client.post(url)
+
+        self.assertEqual(first_response.status_code, 200)
+
+        self.assertEqual(second_response.status_code, 200)
+
+        self.assertEqual(
+            ConversationMute.objects.filter(
+                user=self.alice,
+                conversation=self.conversation
+            ).count(),
+            1
+        )
+
+    def test_user_can_check_conversation_mute_status(self):
+        self.client.force_authenticate(user=self.alice)
+
+        url = f"/api/conversations/{self.conversation.id}/mute/"
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["is_muted"])
+
+        ConversationMute.objects.create(
+            user=self.alice,
+            conversation=self.conversation
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertTrue(response.data["is_muted"])
+
+    def test_user_can_unmute_conversation(self):
+        ConversationMute.objects.create(
+            user=self.alice,
+            conversation=self.conversation
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.delete(
+            f"/api/conversations/{self.conversation.id}/mute/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["is_muted"])
+
+        self.assertFalse(
+            ConversationMute.objects.filter(
+                user=self.alice,
+                conversation = self.conversation
+            ).exists()
+        )
+
+    def test_non_participant_cannot_mute_conversation(self):
+        self.client.force_authenticate(user=self.charlie)
+
+        response = self.client.post(
+            f"/api/conversations/{self.conversation.id}/mute/"
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+        self.assertFalse(ConversationMute.objects.filter(
+            user=self.charlie,
+            conversation=self.conversation
+        ).exists())

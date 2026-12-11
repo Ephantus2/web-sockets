@@ -16,6 +16,8 @@ import {
   CalendarClock,
   FileText,
   UserX,
+  Bell,
+  BellOff
 } from "lucide-react";
 
 import { useMessages } from "./useMessages";
@@ -44,6 +46,8 @@ import { scheduledMessageService } from "./scheduledMessageService";
 
 import MessageTemplatesPanel from "./MessageTemplatesPanel";
 import MessageReportPanel from "./MessageReportPanel";
+
+import { conversationMuteService } from "./conversationMuteService";
 
 import {
   translationService,
@@ -179,6 +183,9 @@ const MessagePanel = ({
   const [showMessageTemplates, setShowMessageTemplates] = useState(false)
 
   const [templateToInsert, setTemplateToInsert] = useState<string | null>(null)
+
+  const [isMuted, setIsMuted] = useState(false);
+  const [isUpdatingMute, setIsUpdatingMute] = useState(false)
 
 
   // Restore read indicators from messages loaded through the rest API.
@@ -473,6 +480,34 @@ const MessagePanel = ({
   useEffect(() => {
     setReadMessageIds([]);
   }, [conversationId]);
+
+  // Load the mute status for the selected conversation.
+
+  useEffect(() => {
+    let isActive = true;
+
+    const loadMuteStatus = async () => {
+      try {
+        setIsMuted(false)
+
+        const muted = await conversationMuteService.getMuteStatus(
+          conversationId
+        )
+
+        if (isActive) {
+          setIsMuted(muted)
+        }
+      } catch (error) {
+        console.error("Failed to load conversation mute status:", error)
+      }
+    }
+
+    loadMuteStatus()
+
+    return () => {
+      isActive = false
+    }
+  }, [conversationId])
 
   // track messages read by other participants
 
@@ -922,6 +957,25 @@ const MessagePanel = ({
     }
   }
 
+  const handleToggleMute = async () => {
+    try {
+      setIsUpdatingMute(true);
+
+      if (isMuted) {
+        await conversationMuteService.unmuteConversation(conversationId)
+        setIsMuted(false)
+      } else {
+        await conversationMuteService.muteConversation(conversationId)
+        setIsMuted(true)
+      }
+    } catch (error) {
+      console.error("Failed to update conversation mute status:", error);
+      window.alert("Unable to update mute settings. Please try again.")
+    } finally {
+      setIsUpdatingMute(false)
+    }
+  }
+
   return (
     <div className="flex h-full flex-col bg-slate-950">
       {/* Header */}
@@ -971,6 +1025,23 @@ const MessagePanel = ({
               <span>Block User</span>
             </button>
           )}
+
+          <button
+          type="button"
+          onClick={handleToggleMute}
+          disabled={isUpdatingMute}
+          title={isMuted ? "Unmute conversation": "Mute conversation"}
+          className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs
+            font-medium transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 ${
+              isMuted ? "text-yellow-400 hover:text-yellow-300" : "text-slate-400 hover-text-white"
+            }`}
+          >
+            {isMuted ? <BellOff size={16} /> : <Bell size={16} />}
+            <span>
+              {isUpdatingMute ? "Updating..." : isMuted ? "Unmute" : "Mute"}
+            </span>
+
+          </button>
 
           <button
           type="button"

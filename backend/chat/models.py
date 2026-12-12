@@ -672,3 +672,34 @@ class MessageReport(models.Model):
             f"Report #{self.id}: "
             f"{self.reason} on message {self.message_id}"
         )
+
+class ConversationArchive(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="conversation_archives"
+    )
+
+    conversation = models.ForeignKey(
+        Conversation,
+        on_delete=models.CASCADE,
+        related_name="archives"
+    )
+
+    archived_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "conversation"],
+                name="unique_user_conversation_archive"
+            )
+        ]
+
+        ordering = ["-archived_at"]
+
+    def __str__(self):
+        return (
+            f"{self.user} archived "
+            f"conversation {self.conversation_id}"
+        )

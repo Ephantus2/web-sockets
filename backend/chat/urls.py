@@ -1,5 +1,7 @@
 from django.urls import path
 from .views import (
+    ArchivedConversationListView,
+    ConversationArchiveView,
     ConversationListCreateView,
     ConversationDetailView,
     MessageByIdView,
@@ -58,5 +60,7 @@ urlpatterns = [
     path("messages/<int:message_id>/reports/", MessageReportCreateView.as_view(), name="message-report-create"),
     path("moderation/reports/", MessageReportListView.as_view(), name="message-report-list"),
     path("moderation/reports/<int:report_id>/", MessageReportReviewView.as_view(), name="message-report-review"),
-    path("conversations/<int:conversation_id>/mute/", ConversationMuteView.as_view(), name="conversation-mute")
+    path("conversations/<int:conversation_id>/mute/", ConversationMuteView.as_view(), name="conversation-mute"),
+    path("conversations/archived/", ArchivedConversationListView.as_view(), name="archived-conversations"),
+    path("conversations/<int:conversation_id>/archive/", ConversationArchiveView.as_view(), name="conversation-archive")
 ]

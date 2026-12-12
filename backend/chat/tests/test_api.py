@@ -8,7 +8,7 @@ from django.test import TestCase, override_settings
 
 from rest_framework.test import APIClient
 
-from chat.models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark, MessageAttachment, ConversationMute
+from chat.models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark, MessageAttachment, ConversationMute, ConversationArchive
 from notifications.models import Notification, NotificationOutbox
 
 from unittest.mock import mock_open, patch
@@ -2689,3 +2689,138 @@ class ChatAPITests(TestCase):
             user=self.charlie,
             conversation=self.conversation
         ).exists())
+
+    def test_user_can_archive_conversation(self):
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/conversations/{self.conversation.id}/archive/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["is_archived"])
+        self.assertTrue(ConversationArchive.objects.filter(
+            user=self.alice,
+            conversation=self.conversation
+        ).exists())
+
+    def test_repeated_archive_requests_do_not_create_duplicates(self):
+        self.client.force_authenticate(user=self.alice)
+
+        url = f"/api/conversations/{self.conversation.id}/archive/"
+
+        first_response = self.client.post(url)
+
+        second_response = self.client.post(url)
+
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(second_response.status_code, 200)
+        self.assertEqual(
+            ConversationArchive.objects.filter(
+                user=self.alice,
+                conversation=self.conversation
+            ).count(), 1
+        )
+
+    def test_archived_conversation_is_hidden_from_normal_list(self):
+        ConversationArchive.objects.create(
+            user=self.alice,
+            conversation=self.conversation
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.get("/api/conversation/")
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(len(response.data), 0)
+
+    def test_archiving_does_not_hide_conversation_from_other_participant(self):
+        ConversationArchive.objects.create(
+            user=self.alice,
+            conversation=self.conversation
+        )
+
+        self.client.force_authenticate(user=self.bob)
+
+        response=self.client.get("/api/conversation/")
+
+        self.assertEqual(response.status_code, 200)
+
+        returned_ids = [
+            item["id"]
+            for item in response.data
+        ]
+
+        self.assertIn(self.conversation.id, returned_ids)
+
+    def test_user_can_list_archived_conversations(self):
+        ConversationArchive.objects.create(
+            user=self.alice,
+            conversation=self.conversation
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.get(
+            "/api/conversations/archived/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        returned_ids = [
+            item["id"]
+            for item in response.data
+        ]
+
+        self.assertIn(self.conversation.id, returned_ids)
+
+    def test_user_can_restore_archived_conversation(self):
+        ConversationArchive.objects.create(
+            user=self.alice,
+            conversation=self.conversation
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.delete(
+            f"/api/conversations/{self.conversation.id}/archive/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertFalse(response.data["is_archived"])
+
+        self.assertFalse(
+            ConversationArchive.objects.filter(
+                user=self.alice,
+                conversation=self.conversation
+            ).exists()
+        )
+
+        list_response = self.client.get("/api/conversation/")
+
+        returned_ids = [
+            item["id"]
+            for item in list_response.data
+        ]
+
+        self.assertIn(self.conversation.id, returned_ids)
+
+    def test_non_participant_cannot_archive_conversation(self):
+        self.client.force_authenticate(user=self.charlie)
+
+        response = self.client.post(
+            f"/api/conversations/{self.conversation.id}/archive/"
+
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+        self.assertFalse(
+            ConversationArchive.objects.filter(
+                user=self.charlie,
+                conversation=self.conversation
+            ).exists()
+        )

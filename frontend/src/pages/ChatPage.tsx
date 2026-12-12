@@ -24,6 +24,13 @@ const ChatPage = () => {
         setSelectedConversationId(conversationId)
     }
 
+    const handleConversationArchived = () => {
+        setSelectedConversationId(null)
+        refreshConversations();
+    };
+
+
+
     const { user } = useAuth();
 
     const { loadPresence } = usePresence();
@@ -87,7 +94,7 @@ const ChatPage = () => {
             className={`h-full min-w-0 flex-1 ${selectedConversationId !== null ? "block" : "hidden"} md:block`}
             >
                 {selectedConversationId !== null ? (
-                    <MessagePanel conversationId={selectedConversationId} onBack={() => setSelectedConversationId(null)} conversations={conversations} onOpenBookmarkedMessage={openBookmarkedMessage} pendingBookmarkMessageId={pendingBookmarkMessageId} onClearPendingBookmark = {() => setPendingBookmarkMessageId(null)}/> ) : (
+                    <MessagePanel conversationId={selectedConversationId} onBack={() => setSelectedConversationId(null)} conversations={conversations} onOpenBookmarkedMessage={openBookmarkedMessage} pendingBookmarkMessageId={pendingBookmarkMessageId} onClearPendingBookmark = {() => setPendingBookmarkMessageId(null)} onConversationArchived={handleConversationArchived}/> ) : (
                         <div className="flex h-full items-center justify-center text-center">
                             <div>
                                 <MessageCircle size={40} className="mx-auto mb-4 text-blue-400" />

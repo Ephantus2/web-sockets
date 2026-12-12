@@ -7,7 +7,7 @@ from django.shortcuts import get_list_or_404, get_object_or_404
 from .models import (Conversation, Message, MessageReaction, 
                      MessageEditHistory, MessageBookmark, MessageAttachment,
                        Poll, PollOption, PollVote, ScheduledMessage,
-                       MessageTemplate, MessageReport, ConversationMute)
+                       MessageTemplate, MessageReport, ConversationMute,  ConversationArchive)
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
@@ -98,6 +98,7 @@ class ConversationListCreateView(APIView):
     def get(self, request):
         conversation = (
             Conversation.objects.filter(participants=request.user)
+            .exclude(archives__user=request.user)
             .prefetch_related("participants")
             .distinct()
             .order_by("-updated_at")
@@ -236,6 +237,84 @@ class ConversationMuteView(APIView):
             "is_muted": False
         }, status=status.HTTP_200_OK)
 
+class ConversationArchiveView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_conversation(self, request, conversation_id):
+        return get_object_or_404(
+            Conversation,
+            id=conversation_id,
+            participants=request.user
+        )
+
+    def post(self, request, conversation_id):
+        conversation = self.get_conversation(
+            request,
+            conversation_id
+        )
+
+        archive, created = ConversationArchive.objects.get_or_create(
+            user=request.user,
+            conversation=conversation
+        )
+
+        return Response(
+            {
+                "message": (
+                    "Conversation archived successfully."
+                    if created
+                    else "Conversation is already archived."
+                ),
+
+                "conversation_id": conversation.id,
+                "is_archived": True
+            },
+            status = status.HTTP_200_OK
+        )
+
+    def delete(self, request, conversation_id):
+        conversation = self.get_conversation(
+            request,
+            conversation_id
+        )
+
+        ConversationArchive.objects.filter(
+            user=request.user,
+            conversation=conversation
+        ).delete()
+
+        return Response(
+            {
+                "message": "Conversation restored successfully.",
+                "conversation_id": conversation.id,
+                "is_archived": False
+            },
+            status=status.HTTP_200_OK
+        )
+
+class ArchivedConversationListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        archives = (
+            ConversationArchive.objects.filter(
+                user=request.user
+            )
+            .select_related("conversation")
+            .prefetch_related("conversation__participants")
+        )
+
+        conversations = [
+            archive.conversation
+            for archive in archives
+        ]
+
+        serializer = ConversationSerializer(
+            conversations,
+            many=True
+        )
+
+        return Response(serializer.data)
 class MessageListCreateView(APIView):
     permission_classes=[IsAuthenticated]
 

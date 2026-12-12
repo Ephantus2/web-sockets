@@ -17,7 +17,8 @@ import {
   FileText,
   UserX,
   Bell,
-  BellOff
+  BellOff,
+  Archive
 } from "lucide-react";
 
 import { useMessages } from "./useMessages";
@@ -49,6 +50,8 @@ import MessageReportPanel from "./MessageReportPanel";
 
 import { conversationMuteService } from "./conversationMuteService";
 
+import { conversationService } from "../conversations/conversationService";
+
 import {
   translationService,
   SUPPORTED_LANGUAGES,
@@ -60,6 +63,7 @@ import { blockingService } from "../presence/blockingService";
 interface MessagePanelProps {
   conversationId: number;
   onBack: () => void;
+  onConversationArchived: () => void;
   conversations: Conversation[];
   onOpenBookmarkedMessage: (conversationId: number, messageId: number) => void;
   pendingBookmarkMessageId: number | null;
@@ -79,6 +83,7 @@ const formatFileSize = (bytes: number) => {
 const MessagePanel = ({
   conversationId,
   onBack,
+  onConversationArchived,
   conversations,
   onOpenBookmarkedMessage,
   pendingBookmarkMessageId,
@@ -186,6 +191,10 @@ const MessagePanel = ({
 
   const [isMuted, setIsMuted] = useState(false);
   const [isUpdatingMute, setIsUpdatingMute] = useState(false)
+
+  const [isArchiving, setIsArchiving] = useState(false)
+
+
 
 
   // Restore read indicators from messages loaded through the rest API.
@@ -976,6 +985,29 @@ const MessagePanel = ({
     }
   }
 
+  const handleArchiveConversation = async () => {
+    const confirmed = window.confirm(
+      "Are yoy sure you want to archive this conversation?"
+    );
+
+    if (!confirmed) {
+      return
+    }
+
+    try {
+      setIsArchiving(true)
+
+      await conversationService.archiveConversation(conversationId)
+
+      onConversationArchived()
+    } catch (error){
+      console.error("Failed to archieve conversation:", error);
+      window.alert("Unable to archive conversation. Please try again.")
+    } finally {
+      setIsArchiving(false)
+    }
+  }
+
   return (
     <div className="flex h-full flex-col bg-slate-950">
       {/* Header */}
@@ -1041,6 +1073,17 @@ const MessagePanel = ({
               {isUpdatingMute ? "Updating..." : isMuted ? "Unmute" : "Mute"}
             </span>
 
+          </button>
+
+          <button
+          onClick={handleArchiveConversation}
+          disabled={isArchiving}
+          title="Archive conversation"
+          className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs
+          font-medium text-slate-400 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Archive size={16} />
+            <span>{isArchiving ? "Archiving...": "Archive"}</span>
           </button>
 
           <button

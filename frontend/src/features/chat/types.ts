@@ -29,6 +29,12 @@ export interface Message {
     reply_to: number | null;
     reply_sender: string | null;
     reply_content: string | null;
+    story_reply_to: number | null;
+    story_reply_id: number | null;
+    story_reply_url: string | null;
+    story_reply_type: "IMAGE" | "VIDEO" | null;
+    story_reply_caption: string | null;
+    story_reply_owner: string | null;
 }
 
 export interface PaginatedMessages {

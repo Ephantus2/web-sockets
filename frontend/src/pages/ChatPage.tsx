@@ -8,16 +8,36 @@ import { useConversations } from "../features/conversations/useConversations";
 import { Link } from "react-router-dom";
 import { ShieldCheck, Settings } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import StoriesTray from "../features/stories/components/StoriesTray";
+import StoryUploadModal from "../features/stories/components/StoryUploadModal";
+import type { StoryGroup } from "../features/stories/types";
+import StoryViewer from "../features/stories/components/StoryViewer";
+
 
 const ChatPage = () => {
     const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null)
     const [pendingBookmarkMessageId, setPendingBookmarkMessageId] = useState<number | null>(null)
+
+    const [isStoryUploadOpen, setIsStoryUploadOpen] = useState(false)
+    const [storyRefreshKey, setStoryRefreshKey] = useState(0)
+    const [selectedStoryGroup, setSelectedStoryGroup] = useState<StoryGroup | null>(null)
+    const [initialStoryIndex, setInitialStoryIndex] = useState(0)
     const {
         conversations,
         loading,
         error,
         refreshConversations
     } = useConversations();
+
+    const [requestedStoryId, setRequestedStoryId] = useState<number | null>(null)
+
+    const handleOpenStoryFromNotification = (storyId: number) => {
+        setRequestedStoryId(storyId)
+    }
+
+    const handleRequestedStoryHandled = () => {
+        setRequestedStoryId(null)
+    }
 
     const openBookmarkedMessage = (conversationId: number, messageId: number) => {
         setPendingBookmarkMessageId(messageId);
@@ -28,6 +48,29 @@ const ChatPage = () => {
         setSelectedConversationId(null)
         refreshConversations();
     };
+
+    const handleOpenStory = (
+        group: StoryGroup,
+        initialIndex: number
+    ) => {
+        setSelectedStoryGroup(group)
+
+        setInitialStoryIndex(initialIndex)
+    }
+
+    const handleStoryReplySent = (conversationId: number) => {
+        // Refresh the conversation list to include newly created chats
+
+        refreshConversations();
+
+        // Open the conversation where the reply was sent.
+
+        setSelectedConversationId(conversationId)
+
+        // Close the story viewer
+
+        setSelectedStoryGroup(null)
+    }
 
 
 
@@ -77,22 +120,36 @@ const ChatPage = () => {
                     <Settings size={17} />
                     Privacy
                 </Link>
-                <NotificationBell onOpenConversation={setSelectedConversationId}/>
+                <NotificationBell onOpenConversation={setSelectedConversationId} onOpenStory={handleOpenStoryFromNotification}/>
             </div>
             
         </header>
 
-        {/* Main Application Layout */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Stories and Main application Layout */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+           <StoriesTray
+    onCreateStory={() => setIsStoryUploadOpen(true)}
+    onOpenStory={handleOpenStory}
+    refreshKey={storyRefreshKey}
+    requestedStoryId={requestedStoryId}
+    onRequestedStoryHandled={handleRequestedStoryHandled}
+/>
+             <div className="flex min-h-0 flex-1 overflow-hidden">
             {/* Left Sidebar */}
-            <section className={`h-full w-full border-r border-slate-800 md:w-80 lg:w-96 ${selectedConversationId !== null ? "hidden" : "block"}`}>
+         <section
+    className={`min-h-0 h-full w-full overflow-y-auto border-r border-slate-800 md:w-80 lg:w-96 ${
+        selectedConversationId !== null ? "hidden" : "block"
+    }`}
+>
                 <ConversationList selectedConversationId={selectedConversationId} onSelectConversation={setSelectedConversationId} conversations={conversations} loading={loading} error={error} refreshConversations={refreshConversations} />
             </section>
 
             { /* Main Chat Area */}
-            <section
-            className={`h-full min-w-0 flex-1 ${selectedConversationId !== null ? "block" : "hidden"} md:block`}
-            >
+           <section
+    className={`min-h-0 min-w-0 flex-1 overflow-y-auto ${
+        selectedConversationId !== null ? "block" : "hidden"
+    } md:block`}
+>
                 {selectedConversationId !== null ? (
                     <MessagePanel conversationId={selectedConversationId} onBack={() => setSelectedConversationId(null)} conversations={conversations} onOpenBookmarkedMessage={openBookmarkedMessage} pendingBookmarkMessageId={pendingBookmarkMessageId} onClearPendingBookmark = {() => setPendingBookmarkMessageId(null)} onConversationArchived={handleConversationArchived}/> ) : (
                         <div className="flex h-full items-center justify-center text-center">
@@ -109,7 +166,32 @@ const ChatPage = () => {
                     )}
 
             </section>
+            </div>
         </div>
+
+        {/* Story Upload Modal */}
+        <StoryUploadModal
+        isOpen={isStoryUploadOpen}
+        onClose={() => setIsStoryUploadOpen(false)}
+        onUploaded={() => {
+            setStoryRefreshKey((previous) => previous + 1)
+        }}
+         />
+
+         {/* Full screen Story viewer */}
+
+         <StoryViewer
+         group={selectedStoryGroup}
+         initialStoryIndex={initialStoryIndex}
+         currentUserId={user?.id ?? null}
+         onClose={() => setSelectedStoryGroup(null)}
+         onDeleted={() => {
+            setSelectedStoryGroup(null)
+            setStoryRefreshKey((previous) => previous + 1)
+         }}
+         conversations={conversations}
+         onReplySent={handleStoryReplySent}
+          />
     </main>
  )
 }

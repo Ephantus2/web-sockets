@@ -30,6 +30,12 @@ from .views import (
     MessageReportListView,
     MessageReportReviewView,
     ConversationMuteView,
+    StoryUploadView,
+    StoryFeedView,
+    StoryViewCreateView,
+    StoryViewersListView,
+    StoryDeleteView,
+    StoryReactionView
 )
 
 urlpatterns = [
@@ -62,5 +68,11 @@ urlpatterns = [
     path("moderation/reports/<int:report_id>/", MessageReportReviewView.as_view(), name="message-report-review"),
     path("conversations/<int:conversation_id>/mute/", ConversationMuteView.as_view(), name="conversation-mute"),
     path("conversations/archived/", ArchivedConversationListView.as_view(), name="archived-conversations"),
-    path("conversations/<int:conversation_id>/archive/", ConversationArchiveView.as_view(), name="conversation-archive")
+    path("conversations/<int:conversation_id>/archive/", ConversationArchiveView.as_view(), name="conversation-archive"),
+    path("stories/upload/", StoryUploadView.as_view(), name="story-upload"),
+    path("stories/", StoryFeedView.as_view(), name="story-feed"),
+    path("stories/<int:story_id>/view/", StoryViewCreateView.as_view(), name="story-view"),
+    path("stories/<int:story_id>/viewers/", StoryViewersListView.as_view(), name="story-viewers"),
+    path("stories/<int:story_id>/delete/", StoryDeleteView.as_view(), name="story-delete"),
+    path("stories/<int:story_id>/reactions/", StoryReactionView.as_view(), name="story-reactions"),
 ]

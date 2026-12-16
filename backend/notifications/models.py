@@ -7,8 +7,10 @@ from django.db.models import constraints
 class Notification(models.Model):
     NOTIFICATION_TYPES = [
         ("MESSAGE", "New Message"),
+        ("STORY_REPLY", "Story Reply"),
         ("GROUP", "Group Activity"),
         ("SYSTEM", "System Notification"),
+        ("STORY_REACTION", "Story Reaction"),
     ]
 
     recipient = models.ForeignKey(
@@ -32,6 +34,14 @@ class Notification(models.Model):
         blank=True,
         related_name="notifications"
     )
+    source_story_reaction = models.OneToOneField(
+        "chat.StoryReaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="notification"
+    )
+
     notification_type = models.CharField(
         max_length=20,
         choices=NOTIFICATION_TYPES,

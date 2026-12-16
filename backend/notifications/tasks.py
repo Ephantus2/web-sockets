@@ -106,18 +106,43 @@ def create_message_notifications(message_id, recipient_ids, outbox_id=None):
                 id__in=eligible_recipient_ids
             ):
 
+                is_story_reply = message.story_reply_to_id is not None
+
+                if is_story_reply:
+                    story = message.story_reply_to
+
+                    notification_title = (
+                        f"{message.sender} replied to your story"
+                    )
+
+                    notification_message = (
+                        message.content[:200]
+                    )
+
+                    notification_type = "STORY_REPLY"
+
+                else:
+                    notification_title = (
+                        f"{message.sender} sent you a message"
+                    )
+
+                    notifycation_message = (
+                        message.content[:200]
+                    )
+
+                    notification_type = "MESSAGE"
+
                 notification, created = Notification.objects.get_or_create(
                     recipient=recipient,
                     source_message=message,
                     defaults={
                         "sender": message.sender,
-                        "notification_type": "MESSAGE",
-                        "title": f"{message.sender} sent you a message",
-                        "message": message.content[:200],
-                        "conversation": message.conversation,
+                        "notification_type": notification_type,
+                        "title": notification_title,
+                        "message": notification_message,
+                        "conversation": message.conversation
                     }
                 )
-
                 notifications.append(notification)
 
         # STEP 3: Broadcast notifications through WebSockets.
@@ -139,6 +164,7 @@ def create_message_notifications(message_id, recipient_ids, outbox_id=None):
                         "title": notification.title,
                         "message": notification.message,
                         "conversation": message.conversation_id,
+                        "story_id": None,
                         "is_read": notification.is_read,
                         "created_at": notification.created_at.isoformat()
                     }

@@ -11,6 +11,8 @@ function AppRoutes() {
 
   const {isAuthenticated, user} = useAuth()
 
+
+
   return (
      <Routes>
         <Route path="/login" element={isAuthenticated ? <Navigate to="/dashboard" replace/> : <LoginPage />} />
@@ -23,6 +25,7 @@ function AppRoutes() {
           } />
           <Route path="/settings/privacy"
           element={<PresenceSettingsPage />} />
+
         </Route>
 
         <Route path="/" element={

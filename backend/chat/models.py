@@ -1,3 +1,5 @@
+from re import S
+
 from django.db import models
 from django.conf import settings
 from django.db.migrations import autodetector
@@ -141,6 +143,14 @@ class Message(models.Model):
 
     reply_to = models.ForeignKey(
         "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="replies"
+    )
+
+    story_reply_to = models.ForeignKey(
+        "Story",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -703,3 +713,149 @@ class ConversationArchive(models.Model):
             f"{self.user} archived "
             f"conversation {self.conversation_id}"
         )
+
+class Story(models.Model):
+    class MediaType(models.TextChoices):
+        IMAGE = "IMAGE", "Image"
+        VIDEO = "VIDEO", "Video"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="stories"
+    )
+
+    media_type = models.CharField(
+        max_length=10,
+        choices=MediaType.choices
+    )
+
+    media_url = models.URLField(
+        max_length=1000
+    )
+
+    public_id = models.CharField(
+        max_length=255,
+        unique=True
+    )
+
+    caption = models.CharField(
+        max_length=500,
+        blank=True
+    )
+
+    duration = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True
+    )
+
+    file_size = models.PositiveBigIntegerField()
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-created_at"]
+
+        indexes = [
+            models.Index(
+                fields=["expires_at"],
+                name="story_expires_idx"
+            )
+        ]
+
+    def __str__(self):
+        return f"Story by {self.user} ({self.media_type})"
+
+class StoryView(models.Model):
+    story = models.ForeignKey(
+        Story,
+        on_delete=models.CASCADE,
+        related_name="views"
+    )
+
+    viewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="viewed_stories"
+    )
+
+    viewed_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        ordering = ["-viewed_at"]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["story", "viewer"],
+                name="unique_story_viewer"
+            )
+        ]
+
+        indexes = [
+            models.Index(
+                fields=["viewer", "-viewed_at"],
+                name="story_viewer_time_idx"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.viewer} Viewed story {self.story_id}"
+
+class StoryReaction(models.Model):
+    class ReactionType(models.TextChoices):
+        HEART = "❤️", "Heart"
+        LAUGH = "😂", "Laugh"
+        SURPRISED = "😮", "Surprised"
+        SAD = "😢", "Sad"
+        FIRE = "🔥", "Fire"
+        CLAP = "👏", "Clap"
+
+    story = models.ForeignKey(
+        Story,
+        on_delete=models.CASCADE,
+        related_name="reactions"
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="story_reactions"
+    )
+
+    reaction = models.CharField(
+        max_length=10,
+        choices=ReactionType.choices
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True
+    )
+
+    class Meta:
+        ordering = ["-updated_at"]
+
+        constraints = [
+            models.UniqueConstraint(
+            fields=["story", "user"],
+            name="unique_story_reaction_per_user"
+        )]
+
+        indexes = [
+            models.Index(
+                fields=["story", "reaction"],
+                name="story_reaction_type_idx"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.user} reacted {self.reaction} to story {self.story_id}"

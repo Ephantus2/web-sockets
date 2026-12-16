@@ -7,7 +7,7 @@ from django.shortcuts import get_list_or_404, get_object_or_404
 from .models import (Conversation, Message, MessageReaction, 
                      MessageEditHistory, MessageBookmark, MessageAttachment,
                        Poll, PollOption, PollVote, ScheduledMessage,
-                       MessageTemplate, MessageReport, ConversationMute,  ConversationArchive)
+                       MessageTemplate, MessageReport, ConversationMute,  ConversationArchive, Story, StoryView, StoryReaction)
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
@@ -44,7 +44,7 @@ from django.db import transaction
 
 import logging
 
-from notifications.models import NotificationOutbox
+from notifications.models import NotificationOutbox, Notification
 from notifications.tasks import dispatch_pending_notification_outbox
 
 from django.utils import timezone
@@ -65,6 +65,9 @@ import re
 
 import http.client
 import ssl
+
+from datetime import timedelta
+import cloudinary.uploader
 
 from html.parser import HTMLParser
 from urllib.parse import urlparse, urljoin
@@ -412,9 +415,36 @@ class MessageListCreateView(APIView):
                     {"error": "Cannot reply to a deleted message."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
-        serializer = MessageSerializer(data=request.data)
+        serializer = MessageSerializer(data=request.data, context={"request": request})
 
         if serializer.is_valid():
+
+            story = serializer.validated_data.get("story_reply_to")
+
+            if story:
+                participant_ids = set(
+                    conversation.participants.values_list(
+                        "id",
+                        flat=True
+                    )
+                )
+
+                # Story replies must be private conversations
+                # between the sender and the story owner
+
+                if (
+                    len(participant_ids) != 2 or
+                    story.user_id not in participant_ids
+                ):
+                    return Response(
+                        {
+                            "error": (
+                                "You can only reply to a story "
+                                "in a private conversation with its owner."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
 
             # 1. Save message and outbox event atomically
             with transaction.atomic():
@@ -1442,6 +1472,31 @@ def sanitize_attachment_filename(filename):
     # Respect the database field's maximum length.
 
     return filename[:255]
+
+def validate_story_content(uploaded_file):
+    """
+    Validate the actual file signature of a story image or video.
+    """
+    header = uploaded_file.read(16)
+    uploaded_file.seek(0)
+
+    if uploaded_file.content_type == "image/jpeg":
+        return header.startswith(b"\xff\xd8\xff")
+
+    if uploaded_file.content_type == "image/png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+
+    if uploaded_file.content_type == "image/webp":
+        return header.startswith(b"RIFF") and header[8:12] == b"WEBP"
+
+    if uploaded_file.content_type == "video/mp4":
+        return header[4:8] == b"ftyp"
+
+    if uploaded_file.content_type == "video/webm":
+        return header.startswith(b"\x1a\x45\xdf\xa3")
+
+    return False
+
 
 
 class LinkMetadataParser(HTMLParser):
@@ -2830,3 +2885,646 @@ class MessageReportReviewView(APIView):
             MessageReportSerializer(report).data,
             status=status.HTTP_200_OK
         )
+
+class StoryUploadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    MAX_FILE_SIZE = 50 * 1024 * 1024
+    # 50 MB
+    MAX_VIDEO_DURATION = 30
+
+    ALLOWED_TYPES = {
+        "image/jpeg": ("IMAGE", "image"),
+        "image/png": ("IMAGE", "image"),
+        "image/webp": ("IMAGE", "image"),
+        "video/mp4": ("VIDEO", "video"),
+        "video/webm": ("VIDEO", "video"),
+    }
+
+    def post(self, request):
+        #1. Retrieve the uploaded media.
+
+        uploaded_file = request.FILES.get("media")
+
+      
+
+        if not uploaded_file:
+            return Response(
+                {"error": "A story media file is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 2. Validate file size.
+
+        if uploaded_file.size > self.MAX_FILE_SIZE:
+            return Response({"error": "Story media cannot exceed 50 MB."},
+                            status=status.HTTP_400_BAD_REQUEST
+                            )
+
+        # 3. validate media type
+
+        media_info = self.ALLOWED_TYPES.get(
+            uploaded_file.content_type
+        )
+
+        if not media_info:
+            return Response(
+                {
+                    "error": "Unsupported story media type."
+                },
+                status = status.HTTP_400_BAD_REQUEST
+            )
+
+        media_type, resource_type = media_info
+
+        # 4. Validate actual file content
+
+        if not validate_story_content(uploaded_file):
+            return Response(
+                {
+                    "error": "The uploaded file does not match its media type."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 5. Validate caption.
+
+        caption = request.data.get("caption", "")
+
+        if len(caption) > 500:
+            return Response(
+                {"error": "Caption cannot exceed 500 characters."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 6. Upload media to cloudinary.
+
+        try:
+            uploaded_file.seek(0)
+
+            cloudinary_result = cloudinary.uploader.upload(
+                uploaded_file,
+                resource_type=resource_type,
+                folder="tealtime stories",
+                timeout=120
+            )
+
+        except Exception:
+            logger.exception(
+                "Story media upload failed."
+            )
+
+            return Response(
+                {
+                    "error": "Unable to upload story media."
+                },
+                status=status.HTTP_502_BAD_GATEWAY
+            )
+
+        public_id = cloudinary_result.get("public_id")
+
+        # 7. Validate video duration using Cloudinary metadata.
+
+        duration = None
+
+        if media_type == Story.MediaType.VIDEO:
+            video_duration = cloudinary_result.get("duration")
+
+            if video_duration is None:
+                cloudinary.uploader.destroy(
+                    public_id,
+                    resource_type="video"
+                )
+
+                return Response(
+                    {"error": "Unable to verify video duration."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if video_duration > self.MAX_VIDEO_DURATION:
+                cloudinary.uploader.destroy(
+                    public_id,
+                    resource_type="video"
+                )
+
+                return Response(
+                    {"error": "Videos cannot exceed 30 seconds."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            duration = int(video_duration)
+
+        # 8. Create the database record.
+        # This must be outside the video-validation block.
+
+        try:
+            story = Story.objects.create(
+                user=request.user,
+                media_type=media_type,
+                media_url=cloudinary_result["secure_url"],
+                public_id=public_id,
+                caption=caption,
+                duration=duration,
+                file_size=uploaded_file.size,
+                expires_at=timezone.now() + timedelta(hours=24)
+            )
+
+        except Exception:
+            logger.exception("Failed to save story database record.")
+
+            cloudinary.uploader.destroy(
+                public_id,
+                resource_type=resource_type
+            )
+
+            return Response(
+                {"error": "Unable to save story."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+        # 9. Return the created story.
+
+        return Response(
+            {
+                "message": "Story uploaded successfully.",
+                "story": {
+                    "id": story.id,
+                    "media_type": story.media_type,
+                    "media_url": story.media_url,
+                    "caption": story.caption,
+                    "duration": story.duration,
+                    "created_at": story.created_at,
+                    "expires_at": story.expires_at
+                }
+            },
+            status=status.HTTP_201_CREATED
+        )
+    
+class StoryFeedView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        #1 Find users blocked in either diraction.
+
+        blocked_by_me = request.user.blocks_created.values_list(
+            "blocked_id",
+            flat=True
+        )
+
+        blocked_me = request.user.blocks_received.values_list(
+            "blocker_id",
+            flat=True
+        )
+
+        excluded_users = set(blocked_by_me) | set(blocked_me)
+
+        # 2. Retrieve active stories
+        # Include our own stories, but exclude blocked users.
+
+        stories = Story.objects.filter(
+            expires_at__gt=timezone.now()
+        ).exclude(
+            user_id__in=excluded_users
+        ).select_related(
+            "user"
+        ).order_by(
+            "user_id",
+            "-created_at"
+        )
+
+        #3. Retrieve Ids of stories already viewed by this user
+
+        story_ids = [story.id for story in stories]
+
+        viewed_story_ids = set(
+            StoryView.objects.filter(
+                viewer=request.user,
+                story_id__in = story_ids
+            ).values_list(
+                "story_id",
+                flat=True
+            )
+        )
+
+        # 4. Group stories by their owner
+
+        grouped_stories = {}
+
+        for story in stories:
+            user_id = story.user_id
+
+            if user_id not in grouped_stories:
+                grouped_stories[user_id] = {
+                    "user_id": user_id,
+                    "username": story.user.username,
+                    "stories": [],
+                    "has_unseen": False
+                }
+
+            is_viewed = story.id in viewed_story_ids
+
+            grouped_stories[user_id]["stories"].append({
+                "id": story.id,
+                "media_type": story.media_type,
+                "media_url": story.media_url,
+                "caption": story.caption,
+                "duration": story.duration,
+                "created_at": story.created_at,
+                "expires_at": story.expires_at,
+                "is_viewed": is_viewed
+            })
+
+            if not is_viewed:
+                grouped_stories[user_id]["has_unseen"] = True
+
+        #5: return grouped stories
+
+        return Response({
+            "results": list(grouped_stories.values())
+        }, status=status.HTTP_200_OK)
+
+class StoryViewCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self,request, story_id):
+        #1. Retrieve an active story
+
+        story = get_object_or_404(
+            Story.objects.select_related("user"),
+            id=story_id,
+            expires_at__gt=timezone.now()
+        )
+
+        # 2. Prevent owners from viewing their own stories.
+
+        if story.user_id == request.user.id:
+            return Response(
+                {"error": "You cannot register a view on your own story"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        #3. Check blocking in both directions
+
+        if users_have_block_between(request.user, story.user):
+            return Response(
+                {"error": "You cannot access this Story"},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # 4 create the view record once.
+
+        story_view, created = StoryView.objects.get_or_create(
+            story=story,
+            viewer=request.user
+        )
+
+        return Response(
+            {
+                "message": (
+                    "Story viewed successfully."
+
+                    if created else
+                    "Story was already viewed."
+                ),
+                "story_id": story.id,
+                "viewed_at": story_view.viewed_at,
+                "is_new_view": created
+
+            },
+
+            status = (
+                status.HTTP_201_CREATED
+                if created else
+                status.HTTP_200_OK
+            )
+        )
+
+class StoryViewersListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, story_id):
+        # 1. Retrieve the story.
+
+        story = get_object_or_404(
+            Story,
+            id=story_id,
+            user=request.user
+        )
+
+        # 2. retrieve viewers
+
+        viewers = StoryView.objects.filter(
+            story=story
+        ).select_related(
+            "viewer"
+        ).order_by(
+            "-viewed_at"
+        )
+
+        # 3. Prepare viewer information
+
+        results = []
+
+        for story_view in viewers:
+            results.append({
+                "user_id": story_view.viewer_id,
+                "username": story_view.viewer.username,
+                "viewed_at": story_view.viewed_at
+            })
+
+        # return results
+
+        return Response({
+            "story_id": story.id,
+            "total_views": len(results),
+            "viewers": results
+        }, status=status.HTTP_200_OK)
+
+class StoryDeleteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, story_id):
+        # 1. only the owner can delete the story.
+
+        story = get_object_or_404(
+            Story,
+            id=story_id,
+            user=request.user
+        )
+
+        # 2. Determine Cloudinary response type.
+
+        resource_type = (
+            "video"
+            if story.media_type == Story.MediaType.VIDEO
+            else "image"
+        )
+
+        #3. Delete the cloudinary asset first
+
+        try:
+            result = cloudinary.uploader.destroy(
+                story.public_id,
+                resource_type=resource_type
+            )
+
+            if result.get("result") not in ("ok", "not found"):
+                logger.error(
+                    "Cloudinary refused to delete story %s: %s",
+                    story.id,
+                    result
+                )
+
+                return Response(
+                    {"error": "Unable to delete story media."},
+                    status=status.HTTP_502_BAD_GATEWAY
+                )
+
+        except Exception:
+            logger.exception(
+                "Cloudinary deletion failed for story %s",
+                story.id
+            )
+
+            return Response(
+                {"error": "Unable to delete story media."},
+                status=status.HTTP_502_BAD_GATEWAY
+            )
+
+        # 4. Delete the database record
+        # Related Storyview records are deleted automatically
+
+        story.delete()
+
+        return Response(
+            {"message": "Story deleted successfully."},
+            status=status.HTTP_200_OK
+        )
+
+class StoryReactionView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, story_id):
+        story = get_object_or_404(
+            Story.objects.select_related("user"),
+            id=story_id,
+            expires_at__gt=timezone.now()
+        )
+
+        # Enforce the same restrictions as POST
+
+        if story.user_id != request.user.id:
+            blocked = UserBlock.objects.filter(
+                Q(blocker=request.user, blocked=story.user)
+                | Q(blocker=story.user, blocked=request.user)
+            ).exists()
+
+            if blocked:
+                return Response(
+                    {"error": "You should access this story."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+        reaction_queryset = (
+            StoryReaction.objects.filter(story=story)
+            .select_related("user")
+        )
+
+        # Aggregate reaction counts
+
+        count_rows = (
+            reaction_queryset.values("reaction")
+            .annotate(total=models.Count("id"))
+        )
+
+        counts = {
+            item["reaction"]: item["total"]
+            for item in count_rows
+        }
+
+        my_reaction = (
+            reaction_queryset
+            .filter(user=request.user)
+            .values_list("reaction", flat=True)
+            .first()
+        )
+
+        # Only the owner can see the identitiez of reactors
+
+        reactions = []
+
+        if story.user_id == request.user.id:
+            reactions = [
+                {
+                "user_id": item.user_id,
+                "username": item.user.username,
+                "reaction": item.reaction,
+                "created_at": item.created_at.isoformat(),
+                }
+
+                for item in reaction_queryset.order_by("-created_at")
+            ]
+
+        return Response(
+            {
+                "story_id": story.id,
+                "total_reactions": sum(counts.values()),
+                "counts": counts,
+                "my_reaction": my_reaction,
+                "reactions": reactions,
+            },
+            status=status.HTTP_200_OK
+        )
+
+    @transaction.atomic
+    def post(self, request, story_id):
+        story = get_object_or_404(
+            Story.objects.select_related("user"),
+            id=story_id,
+            expires_at__gt=timezone.now()
+        )
+
+        # User cannot react to their own stories.
+
+        if story.user_id == request.user.id:
+            return Response (
+                {"error": "You cannot react to your own story."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Check blocking in both directions.
+        blocked = UserBlock.objects.filter(
+            Q(blocker=request.user, blocked=story.user)
+            | Q(blocker=story.user, blocked=request.user)
+        ).exists()
+
+        if blocked:
+            return Response(
+                {"error": "You cannot react to this story."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        reaction = request.data.get("reaction")
+
+        # Validate against the model's actual reaction choices
+
+        if reaction not in StoryReaction.ReactionType.values:
+            return Response(
+                {"error": "Invalid story reaction."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Create the reaction or update the user's existing reaction.
+
+        story_reaction, created = StoryReaction.objects.update_or_create(
+            story=story,
+            user=request.user,
+            defaults={"reaction": reaction}
+        )
+
+        # Create one notification per reaction record
+
+        notification, notification_created = (
+            Notification.objects.get_or_create(
+                source_story_reaction=story_reaction,
+                defaults={
+                    "recipient": story.user,
+                    "sender": request.user,
+                    "notification_type": "STORY_REACTION",
+                    "title": f"{request.user} reacted to your story",
+                    "message": reaction,
+                    "conversation": None
+                }
+            )
+        )
+
+        # If the user changes their reaction, update the existing 
+        # notification instead of creating another one
+
+        if not notification_created:
+            notification.sender = request.user
+
+            notification.notification_type = "STORY_REACTION"
+            notification_title = f"{request.user} reacted to your story"
+
+            notification.message = reaction
+            notification.is_read = False
+            notification.created_at = timezone.now()
+
+            notification.save(
+                update_fields=[
+                    "sender",
+                    "notification_type",
+                    "title",
+                    "message",
+                    "is_read",
+                    "created_at",
+                ]
+            )
+
+        # Deliver the persistent notification after the transaction commits
+
+        def broadcast_story_reaction():
+            channel_layer = get_channel_layer()
+
+            if channel_layer is None:
+                return
+
+            event = {
+                "id": notification.id,
+                "sender": (
+                    str(notification.sender)
+
+                    if notification.sender else None
+                ),
+                "notification_type": notification.notification_type,
+                "title": notification.title,
+                "message": notification.message,
+                "conversation": None,
+                "story_id": story.id,
+                "is_read": notification.is_read,
+                "created_at": notification.created_at.isoformat()
+            }
+
+            try:
+                async_to_sync(channel_layer.group_send)(
+                    f"user_{story.user_id}_notifications",
+                    {
+                        "type": "notification_message",
+                        "notification": event
+                    }
+                )
+
+            except Exception:
+                logger.exception(
+                    "Failed to broadcast story reaction notificatio"
+                    "for story %s",
+                    story.id
+                )
+
+        transaction.on_commit(broadcast_story_reaction)
+
+        return Response(
+            {
+                "message": "Reaction saved successfully.",
+                "reaction": story_reaction.reaction,
+                "created": created,
+                "notification_created": notification_created
+            },
+            status=status.HTTP_200_OK
+        )
+
+    def delete(self, request, story_id):
+        story_reaction = get_object_or_404(
+            StoryReaction,
+            story_id=story_id,
+            user=request.user
+        )
+
+        story_reaction.delete()
+
+        return Response(
+            {
+                "message": "Reaction removed successfully."
+            },
+            status=status.HTTP_200_OK)
+        

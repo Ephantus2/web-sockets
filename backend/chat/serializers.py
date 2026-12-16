@@ -2,7 +2,7 @@ from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from .models import (Conversation, Message, MessageEditHistory, MessageReaction, 
                      MessageBookmark, MessageAttachment, ScheduledMessage,
-                     MessageTemplate, MessageReport)
+                     MessageTemplate, MessageReport, Story)
 
 User = get_user_model()
 
@@ -131,6 +131,43 @@ class MessageSerializer(serializers.ModelSerializer):
         allow_null=True
     )
 
+    story_reply_to = serializers.PrimaryKeyRelatedField(
+        queryset=Story.objects.all(),
+        required=False,
+        allow_null=True,
+        write_only=True
+    )
+
+    story_reply_id = serializers.IntegerField(
+        source="story_reply_to.id",
+        read_only=True,
+        allow_null=True
+    )
+
+    story_reply_url = serializers.CharField(
+        source="story_reply_to.media_url",
+        read_only=True,
+        allow_null=True
+    )
+
+    story_reply_type = serializers.CharField(
+        source="story_reply_to.media_type",
+        read_only=True,
+        allow_null=True
+    )
+
+    story_reply_caption = serializers.CharField(
+        source="story_reply_to.caption",
+        read_only=True,
+        allow_null=True
+    )
+
+    story_reply_owner = serializers.CharField(
+        source="story_reply_to.user.username",
+        read_only=True,
+        allow_null=True
+    )
+
 
     class Meta:
         model = Message
@@ -155,7 +192,13 @@ class MessageSerializer(serializers.ModelSerializer):
             "forwarded_sender",
             "reply_to",
             "reply_sender",
-            "reply_content"
+            "reply_content",
+            "story_reply_to",
+            "story_reply_id",
+            "story_reply_url",
+            "story_reply_type",
+            "story_reply_caption",
+            "story_reply_owner",
         ]
 
         read_only_fields = [
@@ -173,7 +216,12 @@ class MessageSerializer(serializers.ModelSerializer):
             "forwarded_sender",
             "reply_to",
             "reply_sender",
-            "reply_content"
+            "reply_content",
+            "story_reply_id",
+            "story_reply_url",
+            "story_reply_type",
+            "story_reply_caption",
+            "story_reply_owner",
         ]
 
     def validate(self, attrs):
@@ -184,6 +232,23 @@ class MessageSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 "content": "A message must contain text or an attachment."
             })
+
+        story = attrs.get("story_reply_to")
+
+        if story:
+            from django.utils import timezone
+
+            if story.expires_at <= timezone.now():
+                raise serializers.ValidationError({
+                    "story_reply_to": "This story has expired."
+                })
+
+            request = self.context.get("request")
+
+            if request and story.user_id == request.user.id:
+                raise serializers.ValidationError({
+                    "story_reply_to": "You cannot reply to your own story."
+                })
 
         return attrs
 

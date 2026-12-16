@@ -15,11 +15,19 @@ import os
 from dotenv import load_dotenv
 from datetime import timedelta
 import dj_database_url
+import cloudinary
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 load_dotenv(BASE_DIR / ".env")
+
+cloudinary.config(
+    cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
+    api_key=os.getenv("CLOUDINARY_API_KEY"),
+    api_secret=os.getenv("CLOUDINARY_API_SECRET"),
+    secure=True
+)
 
 
 # Quick-start development settings - unsuitable for production
@@ -310,6 +318,12 @@ CELERY_BEAT_SCHEDULE = {
         "task": "chat.tasks.deliver_due_scheduled_messages",
         "schedule": 30.0,
         "args": (50,),
+    },
+
+    "delete-expired-stories-every-5-minutes": {
+        "task": "chat.tasks.delete_expired_stories",
+        "schedule": 300.0,
+        "args": (100,),
     },
 
     "cleanup-stale-presence-connections-every-15-seconds": {

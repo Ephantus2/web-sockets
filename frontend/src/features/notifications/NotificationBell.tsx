@@ -3,10 +3,11 @@ import { Bell, CheckCheck, X } from "lucide-react"
 import { useNotifications } from "./useNotifications"
 
 interface NotificationBellProps {
-  onOpenConversation: (conversationId: number) => void
+  onOpenConversation: (conversationId: number) => void;
+  onOpenStory: (storyId: number) => void;
 }
 
-const NotificationBell = ({onOpenConversation}: NotificationBellProps) => {
+const NotificationBell = ({onOpenConversation, onOpenStory}: NotificationBellProps) => {
   const [isOpen, setIsOpen] = useState(false);
   const {
     notifications,
@@ -104,12 +105,20 @@ const NotificationBell = ({onOpenConversation}: NotificationBellProps) => {
                 <button
                 key={notification.id}
                 onClick={() => {
-                  if(!notification.is_read) {
+                  if (!notification.is_read) {
                     void markAsRead(notification.id)
                   }
-                  if (notification.conversation !== null){
+
+                  setIsOpen(false)
+                  if (notification.notification_type === "STORY_REACTION" && 
+                    notification.story_id !== null
+                  ) {
+                    onOpenStory(notification.story_id)
+                    return
+                  }
+
+                  if (notification.conversation !== null) {
                     onOpenConversation(notification.conversation)
-                    setIsOpen(false)
                   }
                 }}
                 className={`w-full border-b border-slate-800 p-4 text-left
@@ -117,12 +126,45 @@ const NotificationBell = ({onOpenConversation}: NotificationBellProps) => {
                 >
                   <div className="flex items-start gap-3">
                     {!notification.is_read && (
-                      <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-blue-500" />
+                      <span 
+                      className="mt-3 h-2 w-2 shrink-0 rounded-full bg-blue-500"
+                      />
                     )}
+
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-white">{notification.title}</p>
-                      <p className="mt-2 text-xs text-slate-500">{notification.message}</p>
-                      <p className="mt-2 text-xs text-slate-500">{new Date(notification.created_at).toLocaleString()}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-white">
+                          {notification.title}
+                        </p>
+
+                        {notification.notification_type === "STORY_REPLY" && (
+                          <span className="rounded-full bg-purple-500/15 px-2 py-0.5 text-[9px]
+                          font-semibold text-purple-400 ">
+                            STORY REPLY
+                          </span>
+                        )}
+
+                        {notification.notification_type === "STORY_REACTION" && (
+                          <span className="rounded-full bg-pink-500/15 px-2 py-0.5
+                          text-[9px] font-semibold text-pink-400">
+                            STORY REACTION
+                          </span>
+                        )}
+                      </div>
+                      {
+                        notification.sender && (
+                          <p className="mt-1 text-xs text-slate-500">
+                            From {notification.sender}
+                          </p>
+                        )
+                      }
+                      <p className="mt-2 text-xs text-slate-400">
+                        {notification.message}
+                      </p>
+
+                      <p className="mt-2 text-xs text-slate-500">
+                        {new Date(notification.created_at).toLocaleString()}
+                      </p>
                     </div>
                   </div>
                 </button>

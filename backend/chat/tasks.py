@@ -1,5 +1,4 @@
 import logging
-from re import S
 
 from celery import shared_task
 from django.db import transaction
@@ -8,10 +7,13 @@ from django.utils import timezone
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 
-from .models import ScheduledMessage, Message
+from .models import ScheduledMessage, Message, Story
 from .serializers import MessageSerializer
 
 from notifications.models import NotificationOutbox
+
+import cloudinary.uploader
+
 
 logger = logging.getLogger(__name__)
 
@@ -183,3 +185,68 @@ def deliver_due_scheduled_messages(batch_size=50):
             )
 
     return delivered_count
+
+@shared_task
+def delete_expired_stories(batch_size=100):
+    """
+    Delete expired stories from Cloudinary and the database.
+    Failed Cloudinary deletions leave their database records
+    intact so a future cleanup can retry them
+    """
+
+    expired_stories = Story.objects.filter(
+        expires_at__lte=timezone.now()
+    ).order_by(
+        "expires_at",
+        "id"
+    )[:batch_size]
+
+    deleted_count = 0
+    failed_count = 0
+
+    for story in expired_stories:
+
+        resource_type = (
+            "video"
+            if story.media_type == Story.MediaType.VIDEO
+            else "image"
+        )
+
+        try:
+            result = cloudinary.uploader.destroy(
+                story.public_id,
+                resource_type=resource_type
+            )
+
+            if result.get("result") not in ("ok", "not found"):
+                failed_count += 1
+                logger.error(
+                    "Cloudinary refused to delete expired story %s: %s",
+                    story.id,
+                    result
+                )
+
+                continue
+
+            story.delete()
+            deleted_count += 1
+
+        except Exception:
+            failed_count += 1
+
+            logger.exception(
+                "Failed to clean up expired story %s.",
+                story.id
+            )
+
+    logger.info(
+        "Expired story cleanup completed."
+        "Deleted: %s, Failed: %s",
+        deleted_count,
+        failed_count
+    )
+
+    return {
+        "deleted": deleted_count,
+        "failed": failed_count
+    }

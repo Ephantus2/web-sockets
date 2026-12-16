@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import (Conversation, Message, MessageRead, ScheduledMessage, MessageReport,
+from .models import (Conversation, Message, MessageRead, ScheduledMessage, MessageReport, Story
 )
 
 # Register your models here.
@@ -70,4 +70,6 @@ class MessageReportAdmin(admin.ModelAdmin):
 admin.site.register(MessageRead)
 
 admin.site.register(ScheduledMessage)
+
+admin.site.register(Story)
 

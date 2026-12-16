@@ -1655,6 +1655,51 @@ const MessagePanel = ({
                         className={`inline-block min-w-0 max-w-full rounded-2xl px-4 py-3 text-sm
                                     ${isOwnMessage ? "rounded-tr-sm bg-blue-600 text-white" : "rounded-tl-sm bg-slate-800 text-slate-200"}`}
                       >
+                        {
+                          message.story_reply_id && message.story_reply_url && (
+                            <div className="mb-2 flex max-w-xs overflow-hidden
+                            rounded-lg border border-purple-500/30 bg-slate-900/70">
+                              <div className="h-20 w-20 shrink-0 overflow-hidden bg-slate-800">
+                                
+                                  {message.story_reply_type === "VIDEO" ? (
+                                    <video
+                                      src={message.story_reply_url}
+                                      muted
+                                      playsInline
+                                      preload="metadata"
+                                      className="h-full w-full object-cover"
+
+                                     />
+          ) : (
+            <img
+            src={message.story_reply_url}
+            alt="Story Preview"
+            className="h-full w-full object-cover"
+             />
+          )}
+                                </div>
+                                <div className="min-w-0 px-3 py-2">
+                                  <p className="text-xs font-semibold text-purple-400">
+                                    Replied to {message.story_reply_owner || "a story"}
+                                  </p>
+
+                                  {message.story_reply_caption && (
+                                    <p className="mt-1 line-clamp-3 text-xs text-slate-300">
+                                      {message.story_reply_caption}
+                                    </p>
+                                  )}
+                                  {
+                                    message.story_reply_caption === "VIDEO" && (
+                                      <span className="mt-1 inline-block text-[10px] font-medium text-slate-400">
+                                        VIDEO STORY
+                                      </span>
+                                    )
+                                  }
+                                </div>
+                              </div>
+                            
+                          )
+                        }
                         {message.reply_to && (
                           <button
                             type="button"

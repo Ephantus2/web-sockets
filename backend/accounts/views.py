@@ -95,6 +95,41 @@ class CurrentUserView(APIView):
             "is_staff": request.user.is_staff,
         })
 
+class UserSearchView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        query = request.query_params.get("search", "").strip()
+
+        if len(query) < 2:
+            return Response(
+                {"result": []},
+                status=status.HTTP_200_OK
+            )
+
+        users = User.objects.filter(
+            Q(username__icontains=query)
+            | Q(first_name__icontains=query)
+            |Q(last_name__icontains=query)
+        ).exclude(
+            id=request.user.id
+        ).order_by("username")[:20]
+
+        results = [
+            {
+                "id": user.id,
+                "username": user.username,
+                "display_name": (
+                    user.get_full_name().strip()
+                    or user.username
+                ),
+
+            }
+            for user in users
+        ]
+
+        return Response({"results": results})
+
 class UserPresenceView(APIView):
     permission_classes = [IsAuthenticated]
 

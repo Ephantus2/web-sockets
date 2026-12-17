@@ -6,6 +6,7 @@ import ChatPage from "./pages/ChatPage"
 import ModerationPage from "./features/chat/ModerationPage"
 import { PresenceProvider } from "./context/PresenceContext"
 import PresenceSettingsPage from "./features/presence/presenceSettingsPage"
+import GroupDetailsPanel from "./features/conversations/GroupDetailsPanel"
 
 function AppRoutes() {
 
@@ -25,6 +26,34 @@ function AppRoutes() {
           } />
           <Route path="/settings/privacy"
           element={<PresenceSettingsPage />} />
+            
+
+        <Route
+          path="/group"
+          element={
+            <GroupDetailsPanel
+              conversation={{
+                id: 2,
+                name: "Test Group",
+                is_group: true,
+                participants: [1, 2],
+                participant_details: [
+                  { id: 1, display_name: "Current User" },
+                  { id: 2, display_name: "John" }
+                ],
+                owner: user?.id ?? 1,
+                admin_ids: [],
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString()
+              }}
+              currentUserId={user?.id ?? 1}
+              onClose={() => window.history.back()}
+              onUpdated={() => {}}
+              onLeft={() => window.location.href = "/dashboard"}
+            />
+          }
+        />
+          
 
         </Route>
 

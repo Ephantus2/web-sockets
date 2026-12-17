@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import AdminBootstrapView, CurrentUserView, UserPresenceView, UserPresenceSettingsView, UserBlockListCreateView, UserUnblockView
+from .views import AdminBootstrapView, CurrentUserView, UserPresenceView, UserPresenceSettingsView, UserBlockListCreateView, UserUnblockView, UserSearchView
 
 urlpatterns = [
     path(
@@ -31,5 +31,10 @@ urlpatterns = [
         "blocks/<int:user_id>/",
         UserUnblockView.as_view(),
         name="user-unblock",
-    )
+    ),
+    path(
+        "users/",
+        UserSearchView.as_view(),
+        name="user-search"
+    ),
 ]

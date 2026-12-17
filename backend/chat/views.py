@@ -44,6 +44,8 @@ from django.db import transaction
 
 import logging
 
+from django.http import Http404
+
 from notifications.models import NotificationOutbox, Notification
 from notifications.tasks import dispatch_pending_notification_outbox
 
@@ -92,6 +94,59 @@ def users_have_block_between(user_a, user_b):
         Q(blocker=user_a, blocked=user_b)
         | Q(blocker=user_b, blocked=user_a)
     ).exists()
+
+def get_group_for_user(conversation_id, user):
+    conversation = get_object_or_404(
+        Conversation.objects.prefetch_related(
+            "participants",
+            "admins"
+        ),
+        id=conversation_id,
+        participants=user
+    )
+
+    if not conversation.is_group:
+        raise ValidationError(
+            "Group administration is only available for group conversations."
+        )
+
+    return conversation
+
+def get_locked_group_for_user(conversation_id, user):
+    """
+    Retrieve and lock a group conversation before
+    performing membership or administration changes.
+    """
+
+    conversation = get_object_or_404(
+        Conversation.objects.select_for_update(),
+        id=conversation_id
+    )
+
+    if not conversation.participants.filter(id=user.id).exists():
+        raise Http404("Conversation not found.")
+
+    if not conversation.is_group:
+        raise ValidationError(
+            "Group administration is only available for group conversations."
+        )
+
+    return conversation
+
+def is_group_admin(conversation, user):
+    return (
+        conversation.owner_id == user.id
+        or conversation.admins.filter(id=user.id).exists()
+    )
+
+def require_group_admin(conversation, user):
+    if not is_group_admin(conversation, user):
+        return Response(
+            {"error": "You do not have permissions to perform this action."},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    return None
 
 class ConversationListCreateView(APIView):
     permission_classes=[IsAuthenticated]
@@ -149,7 +204,10 @@ class ConversationListCreateView(APIView):
                         status=status.HTTP_403_FORBIDDEN
                     )
 
-            conversation = serializer.save()
+            conversation = serializer.save(
+                owner=request.user,
+                is_group=len(participant_ids) > 2
+            )
 
             # Ensure the creator is a participant
 
@@ -175,6 +233,361 @@ class ConversationDetailView(APIView):
 
         serializer = ConversationSerializer(conversation)
         return Response(serializer.data)
+
+class GroupAdminView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, conversation_id):
+        conversation = get_locked_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        if conversation.owner_id != request.user.id:
+            return Response(
+                {
+                    "error": "Only the group owner can promote administarators"
+                },
+                status = status.HTTP_403_FORBIDDEN
+            )
+
+        user_id = request.data.get("user_id")
+
+        if not user_id:
+            return Response(
+                {"error": "user_id is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        member = get_object_or_404(
+            User,
+            id=user_id
+        )
+
+        if not conversation.participants.filter(id=member.id).exists():
+            return Response(
+                {"error": "This user is not a group member."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if member.id == conversation.owner_id:
+            return Response(
+                {"error": "The owner is already an administrator."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        conversation.admins.add(member)
+
+        return Response({
+            "message": "Administrator promoted successfully.",
+            "admin_ids": list(
+                conversation.admins.values_list("id", flat=True)
+            )
+        })
+
+    @transaction.atomic
+    def delete(self, request, conversation_id):
+        conversation = get_locked_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        if conversation.owner_id != request.user.id:
+            return Response(
+                {
+                    "error":
+                    "Only the group owner can demote administrators."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        user_id = request.data.get("user_id")
+
+        if not user_id:
+            return Response(
+                {"error": "user_id is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        admin = get_object_or_404(
+            User,
+            id=user_id
+        )
+
+        if admin.id == conversation.owner_id:
+            return Response(
+                {"error": "The group owner cannot be demoted"},
+                status= status.HTTP_400_BAD_REQUEST
+            )
+        
+        if not conversation.admins.filter(id=admin.id).exists():
+            return Response(
+                {"error": "This user is not a group administrator."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        conversation.admins.remove(admin)
+
+        return Response({
+            "message": "Administrator demoted successfully.",
+            "admin_ids": list(
+                conversation.admins.values_list("id", flat=True)
+            )
+        })
+
+class GroupMemberView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, conversation_id):
+        conversation = get_locked_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        permission_error = require_group_admin(
+            conversation,
+            request.user
+        )
+
+        if permission_error:
+            return permission_error
+
+        user_id = request.data.get("user_id")
+
+        if not user_id:
+            return Response(
+                {
+                    "error": "user_id is required."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        member = get_object_or_404(User, id=user_id)
+
+        if conversation.participants.filter(id=member.id).exists():
+            return Response(
+                {
+                    "error": "User is already a group member."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        conversation.participants.add(member)
+
+        return Response(
+            {
+                "message": "Member added successfully.",
+                "member_id": member.id
+            },
+            status=status.HTTP_200_OK
+        )
+
+       
+    @transaction.atomic
+    def delete(self, request, conversation_id):
+        conversation = get_locked_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        permission_error = require_group_admin(
+            conversation,
+            request.user
+        )
+
+        if permission_error:
+            return permission_error
+
+        user_id = request.data.get("user_id")
+
+        if not user_id:
+            return Response(
+                {"error": "user_id is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        member = get_object_or_404(User, id=user_id)
+
+        if member.id == conversation.owner_id:
+            return Response(
+                {"error": "The group owner cannot be removed."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if (
+            conversation.admins.filter(id=member.id).exists()
+            and
+            conversation.owner_id != request.user.id
+        ):
+            return Response({
+                "error": "Only the owner can remove another administrator."
+            },
+            status=status.HTTP_403_FORBIDDEN
+            )
+
+        if not conversation.participants.filter(id=member.id).exists():
+            return Response(
+                {"error": "User is not a group member."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        conversation.participants.remove(member)
+        conversation.admins.remove(member)
+
+        return Response({
+            "message": "Member removed successfully.",
+            "member_id": member.id
+        })
+
+class GroupSettingsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def patch(self, request, conversation_id):
+        conversation = get_locked_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        permission_error = require_group_admin(
+            conversation,
+            request.user
+        )
+
+        if permission_error:
+            return permission_error
+
+        name = request.data.get("name")
+
+        if not isinstance(name, str) or not name.strip():
+            return Response(
+                {"error": "A valid group name is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        name = name.strip()
+
+        if len(name) > 255:
+            return Response(
+                {"error": "Group name cannot exceed 225 characters."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        conversation.name = name
+
+        conversation.save(update_fields=["name", "updated_at"])
+
+        return Response(
+            ConversationSerializer(conversation).data,
+            status=status.HTTP_200_OK
+        )
+
+
+
+class GroupLeaveView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, conversation_id):
+        conversation = get_locked_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        if conversation.owner_id == request.user.id:
+            return Response(
+                {
+                    "error": "Transfer ownership before leaving the group."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        conversation.participants.remove(request.user)
+
+        conversation.admins.remove(request.user)
+
+        return Response({
+            "message": "You have left the group.",
+            "conversation_id": conversation.id
+        })
+
+class GroupTransferOwnershipView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post (self, request, conversation_id):
+        with transaction.atomic():
+            # Lock the conversation row before checking ownership.
+
+            conversation = get_object_or_404(
+                Conversation.objects.select_for_update(),
+                id=conversation_id
+            )
+
+            # Only group members can access this operation.
+
+            if not conversation.participants.filter(
+                id=request.user.id
+            ).exists():
+                return Response(
+                    {"error": "Conversation not found."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            if not conversation.is_group:
+                raise ValidationError(
+                    "Group administration is only available for group conversations."
+                )
+
+            # Check ownership after acquiring the lock
+
+            if conversation.owner_id != request.user.id:
+                return Response(
+                    {"error": "Only the owner can transfer ownership."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+            user_id = request.data.get("user_id")
+
+            if not user_id:
+                return Response(
+                    {"error": "user_id is required"},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            new_owner = get_object_or_404(User, id=user_id)
+
+            if new_owner.id == request.user.id:
+                return Response(
+                    {"error": "You are already the group owner."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if not conversation.participants.filter(
+                id=new_owner.id
+            ).exists():
+                return Response(
+                    {"error": "The new owner must be a group member."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            old_owner = request.user
+
+            conversation.owner = new_owner
+            conversation.save(update_fields=["owner", "updated_at"])
+
+            # Previous owner retains administration priviledges.
+
+            conversation.admins.add(old_owner)
+
+            # Ownership itself grants administration priviledges
+
+            conversation.admins.remove(new_owner)
+
+            return Response({
+                "message": "Group ownership transferred successfully.",
+                "owner": conversation.owner_id
+            })
 
 class ConversationMuteView(APIView):
     permission_classes = [IsAuthenticated]

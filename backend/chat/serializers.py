@@ -12,12 +12,20 @@ class ConversationSerializer(serializers.ModelSerializer):
         many=True,
         queryset=User.objects.all()
     )
+    owner = serializers.PrimaryKeyRelatedField(read_only=True)
+    admin_ids = serializers.SerializerMethodField()
+    is_group = serializers.BooleanField(read_only=True)
+
+    def get_admin_ids(self, obj):
+        return list(
+            obj.admins.values_list("id", flat=True)
+        )
 
     def get_participant_details(self, obj):
         return [
             {
                 "id": participant.id,
-                "diaplay_name": (
+                "display_name": (
                     participant.get_full_name()
                     or participant.get_username()
                 ),
@@ -30,8 +38,11 @@ class ConversationSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "is_group",
             "participants",
             "participant_details",
+            "owner",
+            "admin_ids",
             "created_at",
             "updated_at"
         ]

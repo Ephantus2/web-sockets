@@ -4,15 +4,19 @@ from django.db import models
 from django.conf import settings
 from django.db.migrations import autodetector
 from django.db.models import constraints
+from django.utils import timezone
 
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.db import transaction
 
+import secrets
+
 import uuid
 
 class Conversation(models.Model):
     name = models.CharField(max_length=225, blank=True, null=True)
+    is_group = models.BooleanField(default=False)
     participants = models.ManyToManyField(
         settings.AUTH_USER_MODEL,
         related_name="coversation"
@@ -21,7 +25,21 @@ class Conversation(models.Model):
         auto_now_add=True
     )
     updated_at = models.DateTimeField(
-        auto_now_add=True
+        auto_now=True
+    )
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="owned_conversation"
+    )
+
+    admins = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        blank=True,
+        related_name = "admin_conversations"
     )
 
     def __str__(self):
@@ -859,3 +877,77 @@ class StoryReaction(models.Model):
 
     def __str__(self):
         return f"{self.user} reacted {self.reaction} to story {self.story_id}"
+
+class GroupInvitation(models.Model):
+    conversation = models.ForeignKey(
+        Conversation,
+        on_delete=models.CASCADE,
+        related_name="invitations"
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name = "created_group_invitation"
+    )
+
+    token = models.CharField(
+        max_length=64,
+        unique=True,
+        default=lambda: secrets.token_urlsafe(32),
+        editable=False,
+        db_index=True
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    expires_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    max_uses = models.PositiveIntegerField(
+        null=True,
+        blank=True
+    )
+
+    revoked_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return (
+            f"Invitation for {self.conversation} "
+            f"(uses: {self.uses})"
+        )
+
+    @property
+    def is_expired(self):
+        if not self.expires_at:
+            return False
+        return timezone.now() >= self.expires_at
+
+    @property
+    def is_revoked(self):
+        return self.revoke_at is not None
+
+    @property
+    def has_reached_limit(self):
+        if self.max_uses is None:
+            return False
+
+        return self.uses >= self.max_uses
+
+    @property
+    def is_valid(self):
+        return (
+            not self.is_expired
+            and not self.is_revoked
+            and not self.has_reached_limit
+        )

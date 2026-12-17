@@ -18,8 +18,11 @@ import {
   UserX,
   Bell,
   BellOff,
-  Archive
+  Archive,
 } from "lucide-react";
+
+import { Users } from "lucide-react";
+import GroupDetailsPanel from "../conversations/GroupDetailsPanel";
 
 import { useMessages } from "./useMessages";
 import { useChatSocket } from "./useChatSocket";
@@ -57,7 +60,7 @@ import {
   SUPPORTED_LANGUAGES,
   type LanguageCode,
   type TranslationResponse,
-} from "./translationService"
+} from "./translationService";
 
 import { blockingService } from "../presence/blockingService";
 interface MessagePanelProps {
@@ -68,6 +71,7 @@ interface MessagePanelProps {
   onOpenBookmarkedMessage: (conversationId: number, messageId: number) => void;
   pendingBookmarkMessageId: number | null;
   onClearPendingBookmark: () => void;
+  onConversationUpdated: () => void | Promise<void>;
 }
 
 const formatFileSize = (bytes: number) => {
@@ -88,6 +92,7 @@ const MessagePanel = ({
   onOpenBookmarkedMessage,
   pendingBookmarkMessageId,
   onClearPendingBookmark,
+  onConversationUpdated,
 }: MessagePanelProps) => {
   const {
     messages,
@@ -124,7 +129,7 @@ const MessagePanel = ({
   const [editError, setEditError] = useState<string | null>(null);
   const [historyMessageId, setHistoryMessageId] = useState<number | null>(null);
   const [openActionMenuId, setOpenActionMenuId] = useState<number | null>(null);
-  const [reportMessageId, setReportMessageId] = useState<number | null>(null)
+  const [reportMessageId, setReportMessageId] = useState<number | null>(null);
   const [bookmarkedMessages, setBookmarkedMessages] = useState<number[]>([]);
   const [showBookmarks, setShowBookmarks] = useState(false);
   const [savedMessages, setSavedMessages] = useState<Message[]>([]);
@@ -152,15 +157,21 @@ const MessagePanel = ({
 
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
 
-  const [translationMessageId, setTranslationMessageId] = useState<number | null>(null)
+  const [translationMessageId, setTranslationMessageId] = useState<
+    number | null
+  >(null);
 
-  const [translations, setTranslations] = useState<Record<number, TranslationResponse>>({})
+  const [translations, setTranslations] = useState<
+    Record<number, TranslationResponse>
+  >({});
 
-  const [sourceLanguage, setSourceLanguage] = useState<LanguageCode>("en")
-  const [targetLanguage, setTargetLanguage] = useState<LanguageCode>("sw")
-  const [translatingMessageId, setTranslatingMessageId] = useState<number | null>(null)
-  const [translationError, setTranslationError] = useState<string | null>(null)
-
+  const [sourceLanguage, setSourceLanguage] = useState<LanguageCode>("en");
+  const [targetLanguage, setTargetLanguage] = useState<LanguageCode>("sw");
+  const [translatingMessageId, setTranslatingMessageId] = useState<
+    number | null
+  >(null);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+  const [showGroupDetails, setShowGroupDetails] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -185,17 +196,14 @@ const MessagePanel = ({
   const [showScheduledMessages, setShowScheduledMessages] = useState(false);
   const [scheduledRefreshKey, setScheduledRefreshKey] = useState(0);
 
-  const [showMessageTemplates, setShowMessageTemplates] = useState(false)
+  const [showMessageTemplates, setShowMessageTemplates] = useState(false);
 
-  const [templateToInsert, setTemplateToInsert] = useState<string | null>(null)
+  const [templateToInsert, setTemplateToInsert] = useState<string | null>(null);
 
   const [isMuted, setIsMuted] = useState(false);
-  const [isUpdatingMute, setIsUpdatingMute] = useState(false)
+  const [isUpdatingMute, setIsUpdatingMute] = useState(false);
 
-  const [isArchiving, setIsArchiving] = useState(false)
-
-
-
+  const [isArchiving, setIsArchiving] = useState(false);
 
   // Restore read indicators from messages loaded through the rest API.
 
@@ -497,26 +505,25 @@ const MessagePanel = ({
 
     const loadMuteStatus = async () => {
       try {
-        setIsMuted(false)
+        setIsMuted(false);
 
-        const muted = await conversationMuteService.getMuteStatus(
-          conversationId
-        )
+        const muted =
+          await conversationMuteService.getMuteStatus(conversationId);
 
         if (isActive) {
-          setIsMuted(muted)
+          setIsMuted(muted);
         }
       } catch (error) {
-        console.error("Failed to load conversation mute status:", error)
+        console.error("Failed to load conversation mute status:", error);
       }
-    }
+    };
 
-    loadMuteStatus()
+    loadMuteStatus();
 
     return () => {
-      isActive = false
-    }
-  }, [conversationId])
+      isActive = false;
+    };
+  }, [conversationId]);
 
   // track messages read by other participants
 
@@ -735,23 +742,25 @@ const MessagePanel = ({
   };
 
   const handleOpenTranslation = (messageId: number) => {
-    setTranslationMessageId((previous) => previous === messageId ? null : messageId,)
+    setTranslationMessageId((previous) =>
+      previous === messageId ? null : messageId,
+    );
     setTranslationError(null);
     setOpenActionMenuId(null);
-  }
+  };
 
   const handleTranslateMessage = async (message: Message) => {
-    if (translatingMessageId !== null) return
+    if (translatingMessageId !== null) return;
 
     if (sourceLanguage === targetLanguage) {
-      setTranslationError("Choose two different languages.")
+      setTranslationError("Choose two different languages.");
       return;
     }
 
     try {
-      setTranslationError(null)
+      setTranslationError(null);
 
-      setTranslatingMessageId(message.id)
+      setTranslatingMessageId(message.id);
 
       const result = await translationService.translateMessage(
         conversationId,
@@ -760,21 +769,21 @@ const MessagePanel = ({
           source_language: sourceLanguage,
           target_language: targetLanguage,
         },
-      )
+      );
 
       setTranslations((previous) => ({
         ...previous,
         [message.id]: result,
-      }))
+      }));
     } catch (error) {
       console.error("Message translation failed:", error);
       setTranslationError(
         "Unable to translate this message. Please try again.",
       );
     } finally {
-      setTranslatingMessageId(null)
+      setTranslatingMessageId(null);
     }
-  }
+  };
 
   const handleCopyTranslation = async (messageId: number) => {
     const translation = translations[messageId];
@@ -784,10 +793,10 @@ const MessagePanel = ({
     try {
       await navigator.clipboard.writeText(translation.translated_text);
     } catch (error) {
-      console.error("Failed to copy translation:", error)
-      setTranslationError("Unable to copy the translation.")
+      console.error("Failed to copy translation:", error);
+      setTranslationError("Unable to copy the translation.");
     }
-  }
+  };
 
   const handleOpenForward = (message: Message) => {
     setForwardingMessage(message);
@@ -932,84 +941,86 @@ const MessagePanel = ({
     };
     fetchBookmarks();
   }, []);
- 
+
   const currentConversation = conversations.find(
     (conversation) => conversation.id === conversationId,
-  )
+  );
 
-  const isPrivateConversation = currentConversation?.participants.length === 2
+  const isPrivateConversation = currentConversation
+    ? !currentConversation.is_group
+    : false;
 
   const otherParticipant = currentConversation?.participant_details.find(
-    (participant) => participant.id !== user?.id
-  )
+    (participant) => participant.id !== user?.id,
+  );
 
   const handleBlockUser = async () => {
-    if (!otherParticipant || !isPrivateConversation) return
+    if (!otherParticipant || !isPrivateConversation) return;
 
     const confirmed = window.confirm(
       `Are you sure you want to block ${otherParticipant.display_name}?
       They will no longer be able to send you private messages.`,
-    )
+    );
 
-    if (!confirmed) return
+    if (!confirmed) return;
 
     try {
-      await blockingService.blockUser(otherParticipant.id)
+      await blockingService.blockUser(otherParticipant.id);
 
-      window.alert(`${otherParticipant.display_name} has been blocked.`)
+      window.alert(`${otherParticipant.display_name} has been blocked.`);
 
-      onBack()
+      onBack();
     } catch (error) {
       console.error("Failed to unblock user:", error);
 
-      window.alert("Unable to block this user. Please try again.")
+      window.alert("Unable to block this user. Please try again.");
     }
-  }
+  };
 
   const handleToggleMute = async () => {
     try {
       setIsUpdatingMute(true);
 
       if (isMuted) {
-        await conversationMuteService.unmuteConversation(conversationId)
-        setIsMuted(false)
+        await conversationMuteService.unmuteConversation(conversationId);
+        setIsMuted(false);
       } else {
-        await conversationMuteService.muteConversation(conversationId)
-        setIsMuted(true)
+        await conversationMuteService.muteConversation(conversationId);
+        setIsMuted(true);
       }
     } catch (error) {
       console.error("Failed to update conversation mute status:", error);
-      window.alert("Unable to update mute settings. Please try again.")
+      window.alert("Unable to update mute settings. Please try again.");
     } finally {
-      setIsUpdatingMute(false)
+      setIsUpdatingMute(false);
     }
-  }
+  };
 
   const handleArchiveConversation = async () => {
     const confirmed = window.confirm(
-      "Are yoy sure you want to archive this conversation?"
+      "Are yoy sure you want to archive this conversation?",
     );
 
     if (!confirmed) {
-      return
+      return;
     }
 
     try {
-      setIsArchiving(true)
+      setIsArchiving(true);
 
-      await conversationService.archiveConversation(conversationId)
+      await conversationService.archiveConversation(conversationId);
 
-      onConversationArchived()
-    } catch (error){
+      onConversationArchived();
+    } catch (error) {
       console.error("Failed to archieve conversation:", error);
-      window.alert("Unable to archive conversation. Please try again.")
+      window.alert("Unable to archive conversation. Please try again.");
     } finally {
-      setIsArchiving(false)
+      setIsArchiving(false);
     }
-  }
+  };
 
   return (
-    <div className="flex h-full flex-col bg-slate-950">
+    <div className="relative flex h-full flex-col bg-slate-950">
       {/* Header */}
       <header className="flex items-center justify-between border-b border-slate-800 p-5">
         <div className="flex min-w-0 items-center gap-3">
@@ -1022,8 +1033,13 @@ const MessagePanel = ({
           </button>
           <div>
             <h2 className="font-semibold text-white">
-              Conversation #{conversationId}
+              {currentConversation?.name || `Conversation #${conversationId}`}
             </h2>
+            {currentConversation?.is_group && (
+              <p className="mt-1 text-xs text-slate-400">
+                {currentConversation.participants.length} members
+              </p>
+            )}
 
             <p className="mt-1 text-xs text-slate-400">
               {isConnected ? "Connected" : "Connecting..."}
@@ -1045,12 +1061,29 @@ const MessagePanel = ({
             title={isConnected ? "Connected" : "Disconnected"}
           />
 
+          {currentConversation?.is_group && (
+            <button
+              type="button"
+              onClick={() => setShowGroupDetails(true)}
+              title="Group details and administration"
+              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs
+              font-medium transition hover:bg-slate-800 ${
+                showGroupDetails
+                  ? "text-blue-400"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Users size={17} />
+              <span>Group Details</span>
+            </button>
+          )}
+
           {isPrivateConversation && otherParticipant && (
             <button
-            type="button"
-            onClick={handleBlockUser}
-            title={`Block ${otherParticipant.display_name}`}
-            className="flex items-center gap-2 rounded-lg px-3
+              type="button"
+              onClick={handleBlockUser}
+              title={`Block ${otherParticipant.display_name}`}
+              className="flex items-center gap-2 rounded-lg px-3
             py-2 text-xs font-medium text-red-400 transition hover:bg-red-500/10 hover:text-red-300"
             >
               <UserX size={16} />
@@ -1059,38 +1092,39 @@ const MessagePanel = ({
           )}
 
           <button
-          type="button"
-          onClick={handleToggleMute}
-          disabled={isUpdatingMute}
-          title={isMuted ? "Unmute conversation": "Mute conversation"}
-          className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs
+            type="button"
+            onClick={handleToggleMute}
+            disabled={isUpdatingMute}
+            title={isMuted ? "Unmute conversation" : "Mute conversation"}
+            className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs
             font-medium transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 ${
-              isMuted ? "text-yellow-400 hover:text-yellow-300" : "text-slate-400 hover-text-white"
+              isMuted
+                ? "text-yellow-400 hover:text-yellow-300"
+                : "text-slate-400 hover-text-white"
             }`}
           >
             {isMuted ? <BellOff size={16} /> : <Bell size={16} />}
             <span>
               {isUpdatingMute ? "Updating..." : isMuted ? "Unmute" : "Mute"}
             </span>
-
           </button>
 
           <button
-          onClick={handleArchiveConversation}
-          disabled={isArchiving}
-          title="Archive conversation"
-          className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs
+            onClick={handleArchiveConversation}
+            disabled={isArchiving}
+            title="Archive conversation"
+            className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs
           font-medium text-slate-400 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Archive size={16} />
-            <span>{isArchiving ? "Archiving...": "Archive"}</span>
+            <span>{isArchiving ? "Archiving..." : "Archive"}</span>
           </button>
 
           <button
-          type="button"
-          onClick={() => setShowMessageTemplates((previous) => !previous)}
-          title="Message templates"
-          className={`rounded-lg p-2 transition hover:bg-slate-800 hover:text-white
+            type="button"
+            onClick={() => setShowMessageTemplates((previous) => !previous)}
+            title="Message templates"
+            className={`rounded-lg p-2 transition hover:bg-slate-800 hover:text-white
             ${showMessageTemplates ? "text-blue-400" : "text-slate-400"}`}
           >
             <FileText size={18} />
@@ -1162,12 +1196,12 @@ const MessagePanel = ({
       )}
       {showMessageTemplates && (
         <MessageTemplatesPanel
-        onClose={() => setShowMessageTemplates(false)}
-        onUseTemplate={(content) => {
-          setTemplateToInsert(content)
-          setShowMessageTemplates(false)
-        }}
-         />
+          onClose={() => setShowMessageTemplates(false)}
+          onUseTemplate={(content) => {
+            setTemplateToInsert(content);
+            setShowMessageTemplates(false);
+          }}
+        />
       )}
       {showBookmarks && (
         <div className="border-b border-slate-800 bg-slate-900 p-4">
@@ -1655,51 +1689,47 @@ const MessagePanel = ({
                         className={`inline-block min-w-0 max-w-full rounded-2xl px-4 py-3 text-sm
                                     ${isOwnMessage ? "rounded-tr-sm bg-blue-600 text-white" : "rounded-tl-sm bg-slate-800 text-slate-200"}`}
                       >
-                        {
-                          message.story_reply_id && message.story_reply_url && (
-                            <div className="mb-2 flex max-w-xs overflow-hidden
-                            rounded-lg border border-purple-500/30 bg-slate-900/70">
-                              <div className="h-20 w-20 shrink-0 overflow-hidden bg-slate-800">
-                                
-                                  {message.story_reply_type === "VIDEO" ? (
-                                    <video
-                                      src={message.story_reply_url}
-                                      muted
-                                      playsInline
-                                      preload="metadata"
-                                      className="h-full w-full object-cover"
+                        {message.story_reply_id && message.story_reply_url && (
+                          <div
+                            className="mb-2 flex max-w-xs overflow-hidden
+                            rounded-lg border border-purple-500/30 bg-slate-900/70"
+                          >
+                            <div className="h-20 w-20 shrink-0 overflow-hidden bg-slate-800">
+                              {message.story_reply_type === "VIDEO" ? (
+                                <video
+                                  src={message.story_reply_url}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <img
+                                  src={message.story_reply_url}
+                                  alt="Story Preview"
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                            </div>
+                            <div className="min-w-0 px-3 py-2">
+                              <p className="text-xs font-semibold text-purple-400">
+                                Replied to{" "}
+                                {message.story_reply_owner || "a story"}
+                              </p>
 
-                                     />
-          ) : (
-            <img
-            src={message.story_reply_url}
-            alt="Story Preview"
-            className="h-full w-full object-cover"
-             />
-          )}
-                                </div>
-                                <div className="min-w-0 px-3 py-2">
-                                  <p className="text-xs font-semibold text-purple-400">
-                                    Replied to {message.story_reply_owner || "a story"}
-                                  </p>
-
-                                  {message.story_reply_caption && (
-                                    <p className="mt-1 line-clamp-3 text-xs text-slate-300">
-                                      {message.story_reply_caption}
-                                    </p>
-                                  )}
-                                  {
-                                    message.story_reply_caption === "VIDEO" && (
-                                      <span className="mt-1 inline-block text-[10px] font-medium text-slate-400">
-                                        VIDEO STORY
-                                      </span>
-                                    )
-                                  }
-                                </div>
-                              </div>
-                            
-                          )
-                        }
+                              {message.story_reply_caption && (
+                                <p className="mt-1 line-clamp-3 text-xs text-slate-300">
+                                  {message.story_reply_caption}
+                                </p>
+                              )}
+                              {message.story_reply_caption === "VIDEO" && (
+                                <span className="mt-1 inline-block text-[10px] font-medium text-slate-400">
+                                  VIDEO STORY
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                         {message.reply_to && (
                           <button
                             type="button"
@@ -1850,98 +1880,106 @@ const MessagePanel = ({
                         onReact={(emoji) => handleReact(message.id, emoji)}
                         disabled={!isConnected}
                       />
-                      {
-                        reportMessageId === message.id && (
-                          <MessageReportPanel
+                      {reportMessageId === message.id && (
+                        <MessageReportPanel
                           messageId={message.id}
                           onClose={() => setReportMessageId(null)}
-                           />
-                        )
-                      }
-                      {
-                        translationMessageId === message.id && (
-                          <div className="mt-3 w-full rounded-xl border border-slate-700 bg-slate-900 p-3">
-                            <div className="mb-3 flex items-center justify-between">
-                              <p className="text-xs font-semibold text-blue-400">Message translation</p>
-                              <button
+                        />
+                      )}
+                      {translationMessageId === message.id && (
+                        <div className="mt-3 w-full rounded-xl border border-slate-700 bg-slate-900 p-3">
+                          <div className="mb-3 flex items-center justify-between">
+                            <p className="text-xs font-semibold text-blue-400">
+                              Message translation
+                            </p>
+                            <button
                               type="button"
-                              onClick = {() => {
-                                setTranslationMessageId(null)
-                                setTranslationError(null)
+                              onClick={() => {
+                                setTranslationMessageId(null);
+                                setTranslationError(null);
                               }}
                               className="text-xs text-slate-400 hover:text-white"
-                              >
-                                Close
-                              </button>
-                            </div>
+                            >
+                              Close
+                            </button>
+                          </div>
 
-                            <div className="grid grid-cols-2 gap-2">
-                              <select
+                          <div className="grid grid-cols-2 gap-2">
+                            <select
                               value={sourceLanguage}
-                              onChange={(event) => setSourceLanguage(event.target.value as LanguageCode)}
+                              onChange={(event) =>
+                                setSourceLanguage(
+                                  event.target.value as LanguageCode,
+                                )
+                              }
                               className="min-w-0 rounded-lg border border-slate-700 bg-slate-800
                               px-2 py-2 text-xs text-white"
-                              >
-                                {SUPPORTED_LANGUAGES.map((language) => (
-                                  <option
+                            >
+                              {SUPPORTED_LANGUAGES.map((language) => (
+                                <option
                                   key={language.code}
                                   value={language.code}
-                                  >
-                                    {language.name}
-                                  </option>
-                                ))}
-                              </select>
+                                >
+                                  {language.name}
+                                </option>
+                              ))}
+                            </select>
 
-                              <select
+                            <select
                               value={targetLanguage}
-                              onChange={(event) => setTargetLanguage(event.target.value as LanguageCode)}
+                              onChange={(event) =>
+                                setTargetLanguage(
+                                  event.target.value as LanguageCode,
+                                )
+                              }
                               className="min-w-0 rounded-lg border border-slate-700 bg-slate-800 px-2 py-2 text-xs text-white"
-                              >
-                                {SUPPORTED_LANGUAGES.map((language) => (
-                                  <option
+                            >
+                              {SUPPORTED_LANGUAGES.map((language) => (
+                                <option
                                   key={language.code}
                                   value={language.code}
-                                  >
-                                    {language.name}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
+                                >
+                                  {language.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-                            <button
+                          <button
                             type="button"
                             onClick={() => handleTranslateMessage(message)}
                             disabled={translatingMessageId !== null}
                             className="mt-3 w-full rounded-lg bg-blue-600 px-3py-2 text-xs font-medium text-white transition hover:bg-blue-500
                             disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              {translatingMessageId === message.id ? "Translating..." : "Translate"}
-                            </button>
-                            {translationError && (
-                              <p className="mt-2 text-xs text-red-400">
-                                {translationError}
-                              </p>
-                            )}
+                          >
+                            {translatingMessageId === message.id
+                              ? "Translating..."
+                              : "Translate"}
+                          </button>
+                          {translationError && (
+                            <p className="mt-2 text-xs text-red-400">
+                              {translationError}
+                            </p>
+                          )}
 
-                            {translations[message.id] && (
-                              <div>
-                                <p
-                                className="whitespace-pre-wrap break-words text-sm text-white"
-                                >
-                                  {translations[message.id].translated_text}
-                                </p>
-                                <button
+                          {translations[message.id] && (
+                            <div>
+                              <p className="whitespace-pre-wrap break-words text-sm text-white">
+                                {translations[message.id].translated_text}
+                              </p>
+                              <button
                                 type="button"
-                                onClick={() => handleCopyTranslation(message.id)}
+                                onClick={() =>
+                                  handleCopyTranslation(message.id)
+                                }
                                 className="mt-3 text-xs text-blue-400 transition hover:text-blue-300"
-                                >
-                                  Copy translation
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        )
-                      }
+                              >
+                                Copy translation
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </>
                   )}
                   <div
@@ -2022,7 +2060,9 @@ const MessagePanel = ({
                             <div className="absolute right-0 bottom-full z-30 mb-2 w-44 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 shadow-xl ">
                               <button
                                 type="button"
-                                onClick={() => handleOpenTranslation(message.id)}
+                                onClick={() =>
+                                  handleOpenTranslation(message.id)
+                                }
                                 className="flex w-full items-center gap-2 px-3
                                 py-2.5 text-left text-xs text-slate-200 transition hover:bg-slate-800"
                               >
@@ -2030,12 +2070,12 @@ const MessagePanel = ({
                               </button>
                               {!isOwnMessage && !message.is_deleted && (
                                 <button
-                                type="button"
-                                onClick={() => {
-                                  setReportMessageId(message.id)
-                                  setOpenActionMenuId(null)
-                                }}
-                                className="block w-full border-t border-slate-700
+                                  type="button"
+                                  onClick={() => {
+                                    setReportMessageId(message.id);
+                                    setOpenActionMenuId(null);
+                                  }}
+                                  className="block w-full border-t border-slate-700
                                 px-3 py-2.5 text-left text-xs text-red-400 transition hover:bg-slate-800"
                                 >
                                   Report Message
@@ -2274,6 +2314,20 @@ const MessagePanel = ({
           messageId={historyMessageId}
           onClose={() => setHistoryMessageId(null)}
         />
+      )}
+
+      {showGroupDetails && currentConversation?.is_group && user && (
+        <GroupDetailsPanel
+        conversation={currentConversation}
+        currentUserId={user.id}
+        onClose={() => setShowGroupDetails(false)}
+        onUpdated={onConversationUpdated}
+        onLeft={() => {
+          setShowGroupDetails(false)
+          onConversationUpdated()
+          onBack()
+        }}
+         />
       )}
     </div>
   );

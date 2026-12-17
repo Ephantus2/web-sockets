@@ -35,7 +35,12 @@ from .views import (
     StoryViewCreateView,
     StoryViewersListView,
     StoryDeleteView,
-    StoryReactionView
+    StoryReactionView,
+    GroupAdminView,
+    GroupMemberView,
+    GroupSettingsView,
+    GroupLeaveView,
+    GroupTransferOwnershipView,
 )
 
 urlpatterns = [
@@ -75,4 +80,9 @@ urlpatterns = [
     path("stories/<int:story_id>/viewers/", StoryViewersListView.as_view(), name="story-viewers"),
     path("stories/<int:story_id>/delete/", StoryDeleteView.as_view(), name="story-delete"),
     path("stories/<int:story_id>/reactions/", StoryReactionView.as_view(), name="story-reactions"),
+    path("conversations/<int:conversation_id>/admins/", GroupAdminView.as_view(), name="group-admins"),
+    path("conversations/<int:conversation_id>/members/", GroupMemberView.as_view(), name="group-members"),
+    path("conversations/<int:conversation_id>/settings/", GroupSettingsView.as_view(), name="group-settings"),
+    path("conversations/<int:conversation_id>/leave/", GroupLeaveView.as_view(), name="group-leave"),
+    path("conversations/<int:conversation_id>/transfer-ownership/", GroupTransferOwnershipView.as_view(), name="group-transfer-ownership"),
 ]

@@ -41,6 +41,9 @@ from .views import (
     GroupSettingsView,
     GroupLeaveView,
     GroupTransferOwnershipView,
+    GroupInvitationListCreateView,
+    GroupInvitationDetailView,
+    GroupInvitationAcceptView,
 )
 
 urlpatterns = [
@@ -85,4 +88,7 @@ urlpatterns = [
     path("conversations/<int:conversation_id>/settings/", GroupSettingsView.as_view(), name="group-settings"),
     path("conversations/<int:conversation_id>/leave/", GroupLeaveView.as_view(), name="group-leave"),
     path("conversations/<int:conversation_id>/transfer-ownership/", GroupTransferOwnershipView.as_view(), name="group-transfer-ownership"),
+    path("conversations/<int:conversation_id>/invitations/", GroupInvitationListCreateView.as_view(), name="group-invitation-list-create"),
+    path("conversations/<int:conversation_id>/invitations/<int:invitation_id>/", GroupInvitationDetailView.as_view(), name="group-invitation-detail"),
+    path("invitations/<str:token>/accept/", GroupInvitationAcceptView.as_view(), name="group-invitation-accept")
 ]

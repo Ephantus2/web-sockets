@@ -878,6 +878,9 @@ class StoryReaction(models.Model):
     def __str__(self):
         return f"{self.user} reacted {self.reaction} to story {self.story_id}"
 
+def generate_invitation_token():
+    return secrets.token_urlsafe(32)
+
 class GroupInvitation(models.Model):
     conversation = models.ForeignKey(
         Conversation,
@@ -894,7 +897,7 @@ class GroupInvitation(models.Model):
     token = models.CharField(
         max_length=64,
         unique=True,
-        default=lambda: secrets.token_urlsafe(32),
+        default=generate_invitation_token,
         editable=False,
         db_index=True
     )
@@ -911,6 +914,10 @@ class GroupInvitation(models.Model):
     max_uses = models.PositiveIntegerField(
         null=True,
         blank=True
+    )
+
+    uses = models.PositiveIntegerField(
+        default=0
     )
 
     revoked_at = models.DateTimeField(
@@ -935,7 +942,7 @@ class GroupInvitation(models.Model):
 
     @property
     def is_revoked(self):
-        return self.revoke_at is not None
+        return self.revoked_at is not None
 
     @property
     def has_reached_limit(self):

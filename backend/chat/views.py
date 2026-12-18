@@ -7,7 +7,8 @@ from django.shortcuts import get_list_or_404, get_object_or_404
 from .models import (Conversation, Message, MessageReaction, 
                      MessageEditHistory, MessageBookmark, MessageAttachment,
                        Poll, PollOption, PollVote, ScheduledMessage,
-                       MessageTemplate, MessageReport, ConversationMute,  ConversationArchive, Story, StoryView, StoryReaction)
+                       MessageTemplate, MessageReport, ConversationMute,  ConversationArchive, Story, StoryView, StoryReaction,
+                       GroupInvitation)
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
@@ -588,6 +589,208 @@ class GroupTransferOwnershipView(APIView):
                 "message": "Group ownership transferred successfully.",
                 "owner": conversation.owner_id
             })
+
+class GroupInvitationListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, conversation_id):
+        conversation = get_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        permission_error = require_group_admin(
+            conversation,
+            request.user
+        )
+
+        if permission_error:
+            return permission_error
+
+        invitations = conversation.invitations.all()
+
+        data = [
+            {
+                "id": invitation.id,
+                "token": invitation.token,
+                "created_by": invitation.created_by_id,
+                "created_at": invitation.created_at,
+                "expires_at": invitation.expires_at,
+                "max_uses": invitation.max_uses,
+                "uses": invitation.uses,
+                "is_valid": invitation.is_valid,
+                "revoked_at": invitation.revoked_at,
+            }
+            for invitation in invitations
+        ]
+
+        return Response(data)
+
+    @transaction.atomic
+    def post(self, request, conversation_id):
+        conversation = get_locked_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        permission_error = require_group_admin(
+            conversation,
+            request.user
+        )
+
+        if permission_error:
+            return permission_error
+
+        max_uses = request.data.get("max_uses")
+        expires_in_hours = request.data.get("expires_in_hours")
+
+        if max_uses is not None:
+            try:
+                max_uses = int(max_uses)
+
+                if max_uses <= 0:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return Response(
+                    {"error": "max_uses must be a positive integer."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        expires_at = None
+
+        if expires_in_hours is not None:
+            try:
+                expires_in_hours = int(expires_in_hours)
+
+                if expires_in_hours <= 0:
+                    raise ValueError
+
+                expires_at = timezone.now() + timedelta(hours=expires_in_hours)
+
+            except (TypeError, ValueError):
+                return Response(
+                    {
+                        "error": (
+                            "expires_in_hours must be a positive integer."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        invitation = GroupInvitation.objects.create(
+            conversation=conversation,
+            created_by=request.user,
+            max_uses=max_uses,
+            expires_at=expires_at
+        )
+
+        return Response(
+            {
+                "message": "Invitation created successfully.",
+                "id": invitation.id,
+                "token": invitation.token,
+                "expires_at": invitation.expires_at,
+                "max_uses": invitation.max_uses,
+                "uses": invitation.uses
+            },
+            status=status.HTTP_201_CREATED
+        )
+
+class GroupInvitationDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def delete(self, request, conversation_id, invitation_id):
+        conversation = get_locked_group_for_user(
+            conversation_id,
+            request.user
+        )
+
+        permission_error = require_group_admin(
+            conversation,
+            request.user
+        )
+
+        if permission_error:
+            return permission_error
+
+        invitation = get_object_or_404(
+            GroupInvitation.objects.select_for_update(),
+            id=invitation_id,
+            conversation=conversation
+        )
+
+        if invitation.revoked_at:
+            return Response(
+                {"error": "Invitation has already been revoked."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        invitation.revoked_at = timezone.now()
+
+        invitation.save(update_fields=["revoked_at"])
+
+        return Response({
+            "message": "Invitation revoked successfully."
+        })
+
+
+class GroupInvitationAcceptView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, token):
+        invitation_info = get_object_or_404(
+            GroupInvitation.objects.only(
+                "id",
+                "conversation_id"
+            ),
+            token=token
+        )
+
+        conversation = get_object_or_404(
+            Conversation.objects.select_for_update(),
+            id=invitation_info.conversation_id
+        )
+
+        invitation = get_object_or_404(
+            GroupInvitation.objects.select_for_update(),
+            id=invitation_info.id
+        )
+
+        if not conversation.is_group:
+            return Response(
+                {"error": "This invitation is not for a group."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not invitation.is_valid:
+            return Response(
+                {"error": "This invitation is expired, revoked, or exhausted."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if conversation.participants.filter(
+            id=request.user.id
+        ).exists():
+            return Response(
+                {"error": "You are already a group member."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        conversation.participants.add(request.user)
+
+        invitation.uses += 1
+
+        invitation.save(update_fields=["uses"])
+
+        return Response({
+            "message": "You joined the group successfully.",
+            "conversation_id": conversation.id,
+            "conversation_name": conversation.name
+        },
+        status=status.HTTP_200_OK
+        )
 
 class ConversationMuteView(APIView):
     permission_classes = [IsAuthenticated]

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, useCallback } from "react"
 import {
      Users,
      Crown,
@@ -10,12 +10,17 @@ import {
      LogOut,
      ArrowRightLeft,
      Loader2,
-     X
+     X,
+     Copy,
+     Link2,
+     Ticket,
+     Trash2,
      } from "lucide-react"
 
 import type { Conversation } from "./types"
 import type { UserSearchResult } from "./conversationService"
 import { conversationService } from "./conversationService"
+import { invitationService, type GroupInvitation } from "./invitationService"
 
 interface GroupDetailsPanelProps {
     conversation: Conversation;
@@ -38,9 +43,157 @@ const GroupDetailsPanel = ({
     const [newGroupName, setNewGroupName] = useState(conversation.name ?? "")
     const [isUpdating, setIsUpdating] = useState(false)
 
+    // Group invitation state
+
+    const [invitations, setInvitations] = useState<GroupInvitation[]>([])
+    const [isLoadingInvitations, setIsLoadingInvitations] = useState(false);
+    const [isCreatingInvitation, setIsCreatingInvitation] = useState(false)
+    const [invitationError, setInvitationError] = useState("")
+    const [invitationSuccess, setInvitationSuccess] = useState("")
+    const [maxUses, setMaxUses] = useState("")
+    const [expiresInHours, setExpiresInHours] = useState("")
+
+
     const isOwner = conversation.owner === currentUserId;
 
     const isAdmin = isOwner || conversation.admin_ids.includes(currentUserId)
+
+    const loadInvitations = useCallback(async () => {
+        if (!isAdmin) return
+
+        try {
+            setIsLoadingInvitations(true)
+
+            setInvitationError("")
+
+            const results = await invitationService.list(conversation.id);
+
+            setInvitations(results)
+        } catch (error) {
+            console.error("Failed to load group invitations:", error);
+            setInvitationError("Unable to load group invitations.")
+        } finally {
+            setIsLoadingInvitations(false)
+        }
+    }, [conversation.id, isAdmin])
+
+    useEffect(() => {
+        void loadInvitations()
+    }, [loadInvitations])
+
+    const handleCreateInvitation = async () => {
+        setInvitationError("")
+        setInvitationSuccess("")
+
+        const data: {
+            max_uses?: number;
+            expires_in_hours?: number;
+        } = {}
+
+        if (maxUses.trim()) {
+            const parsedMaxUses = Number(maxUses)
+
+            if (
+                !Number.isInteger(parsedMaxUses) || parsedMaxUses <= 0
+            ) {
+                setInvitationError("Maximum uses must be a positive integer.")
+
+                return
+            }
+            data.max_uses = parsedMaxUses;
+        }
+
+        if (
+           expiresInHours.trim()
+        ) {
+            const parsedExpiry = Number(expiresInHours)
+
+            if (
+                !Number.isInteger(parsedExpiry) || parsedExpiry <= 0
+            ) {
+                setInvitationError(
+                    "Expiry must be a positive number of hours."
+    
+                )
+                return;
+            }
+
+            data.expires_in_hours = parsedExpiry
+        }
+
+        try {
+            setIsCreatingInvitation(true)
+
+            const created = await invitationService.create(
+                conversation.id,
+                data
+            )
+
+            await loadInvitations()
+
+            setMaxUses("")
+            setExpiresInHours("")
+
+            setInvitationSuccess("Invitation link created successfully.")
+
+            // Automatically copy the newly created link.
+
+            const invitationUrl = `${window.location.origin}/invitations/${created.token}`;
+
+            try {
+                await navigator.clipboard.writeText(invitationUrl)
+
+                setInvitationSuccess("Invitation created and link copied to clipboard.")
+            } catch {
+                setInvitationSuccess(
+                    "Invitation created. Copy its link from the list below."
+                )
+            }
+        } catch (error) {
+            console.error("Failed to create invitation:", error)
+            setInvitationError("Unable to create invitation link.")
+        } finally {
+            setIsCreatingInvitation(false)
+        }
+    }
+
+    const handleCopyInvitation = async (token: string) => {
+        const invitationUrl = `${window.location.origin}/invittions/${token}`;
+
+        try {
+            await navigator.clipboard.writeText(invitationUrl)
+
+            setInvitationSuccess("Invitation link copied.");
+            setInvitationError("")
+        } catch (error) {
+            console.error("Failed to copy invitation:", error);
+            setInvitationError("Unable to copy link. Check browser clipboard permissions.")
+        }
+    }
+
+    const handleRevokeInvitation = async (invitation: GroupInvitation) => {
+        if (!window.confirm("Are you sure you want to revoke this invitation?")) {
+            return
+        }
+
+        try {
+            setInvitationError("")
+            setInvitationSuccess("")
+
+            await invitationService.revoke(
+                conversation.id,
+                invitation.id
+            )
+
+            await loadInvitations()
+
+            setInvitationSuccess("Invitation revoked successfully.");
+
+        } catch (error) {
+            console.error("Failed to revoke invitation:", error)
+            setInvitationError("Unable to revoke this invitation.")
+        }
+    }
 
     useEffect(() => {
         setNewGroupName(conversation.name ?? "");
@@ -246,8 +399,8 @@ const GroupDetailsPanel = ({
 
 
   return (
-    <div className="absolute inset-o z-40 flex jestify-end bg-black/50">
-        <div className="flex h-full w-full max-w-md flex-col border-l border-slate-800
+    <div className="absolute inset-o z-40 flex justify-end bg-black/50">
+        <div className="flex h-full w-full max-w-md flex-col overflow-y-auto border-l border-slate-800
         bg-slate-950 shadow-xl">
             {/* Header */}
             <div className="flex items-center justify-between border-b border-slate-800 p-5">
@@ -366,6 +519,198 @@ const GroupDetailsPanel = ({
                     </div>
                 </section>
                 
+            )}
+
+            {/* Group Invitations */}
+            {isAdmin && (
+                <section className="border-t border-slate-800 pt-5">
+                    <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
+                        <Ticket size={17} />
+                        Group Invitations
+                    </h3>
+                    <p className="mb-4 text-xs text-slate-400">
+                        Create shareable links thet allow
+                        people to join this group.
+                    </p>
+
+                    {/* Create invitation */}
+
+                    <div className="space-y-3 rounded-xl border border-slate-800
+                    bg-slate-900 p-3">
+                        <div>
+                            <label className="mb-1 block text-xs font-medium
+                            text-slate-300">
+                                Maximum uses
+                            </label>
+                            <input
+                            type="number"
+                            min="1"
+                            value={maxUses}
+                            onChange={(event) => setMaxUses(event.target.value)}
+                            placeholder="Unlimited"
+                            disabled={isCreatingInvitation}
+                            className="w-full border border-slate-700 bg-slate-950 rounded-lg px-3
+                            py-2 text-sm text-white outline-none focus:border-blue-500 disabled:opacity-50"
+                             />
+                             <p className="mt-1 text-xs text-slate-500">
+                                Leave empty to allow unlimited uses
+                             </p>
+                        </div>
+
+                        <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-300">
+                                Expiry (hours)
+                            </label>
+                            <input
+                            type="number"
+                            min="1"
+                            value={expiresInHours}
+                            onChange={(event) => setExpiresInHours(event.target.value)}
+                            placeholder="Never expires"
+                            disabled={isCreatingInvitation}
+                            className="w-full rounded-lg border border-slate-700
+                            bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-blue-500
+                            disabled:opacity-50"
+                             />
+
+                             <p className="mt-1 text-xs text-slate-500">
+                                Leave empty for no expiry.
+                             </p>
+                        </div>
+                        <button
+                        type="button"
+                        onClick={() => void handleCreateInvitation()}
+
+                        disabled={isCreatingInvitation}
+                        className="flex w-full items-center justify-center gap-2
+                        rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white
+                        transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {isCreatingInvitation ? (
+                                <Loader2 size={17} className="animate-spin"/>
+                            ) : (
+                                <Link2 size={17} />
+                            )
+                        }
+                        {isCreatingInvitation ? "Creating invitation..." : "Generate invitation link"}
+
+                        </button>
+                    </div>
+
+                    {/* Feedback */}
+                    {invitationError && (
+                        <p className="mt-3 rounded-lg bg-red-500/10 p-3 
+                        text-xs text-red-400">
+                            {invitationError}
+                        </p>
+                    )}
+
+                    {invitationSuccess && (
+                        <p className="mt-3 rounded-lg bg-green-500/10 p-3
+                        text-xs text-green-400">
+                            {invitationSuccess}
+                        </p>
+                    )}
+
+                    {/* Existing invitations */}
+
+
+                    <div className="mt-5">
+                        <div className="mb-3 flex items-center justify-between">
+                            <h4 className="text-xs font-semibold text-slate-300">
+                                Existing invitations
+                            </h4>
+                            <button
+                            type="button"
+                            onClick={() => void loadInvitations()}
+                            disabled={isLoadingInvitations}
+                            className="text-xs text-blue-400 hover:text-blue-300 disabled:opacity-50"
+                            >
+                                Refresh
+                            </button>
+                        </div>
+
+                        {isLoadingInvitations ? (
+                            <div className="flex items-center justify-center gap-2
+                            py-5 text-sm text-slate-400">
+                                <Loader2 className="animate-spin" />
+                                Loading invitations...
+                            </div>) : invitations.length === 0 ? (
+                                <p className="rounded-lg bg-slate-900 p-4 text-center
+                                text-xs text-slate-500">
+                                    No invitations created yet
+                                </p>
+                                ) : (
+                                    <div className="space-y-3">
+                                        {invitations.map((invitation) => {
+                                            const exhausted = invitation.max_uses !== null && invitation.uses >= invitation.max_uses;
+
+                                            const expired = invitation.expires_at !== null && new Date(invitation.expires_at).getTime() <= Date.now();
+
+                                            const revoked = invitation.revoked_at !==  null;
+
+                                            const active = invitation.is_valid && !revoked && !expired && !exhausted;
+
+                                            const status = revoked ? "Revoked" : expired ? "Expired" : exhausted ? "Usage limit reached" : active ? "Active" : "Unavailable";
+
+                                            return (
+                                                <div
+                                                key={invitation.id}
+                                                className="rounded-xl border border-slate-800 bg-slate-900 p-3"
+                                                >
+                                                    <div className="flex items-start justify-between gap-3">
+                                                        <div className="min-w-0">
+                                                            <span
+                                                            className={`inline-flex rounded-full px-2 py-1 text-xs font-medium
+                                                                ${active ? "bg-green-500/10 text-green-400" : "bg-slate-800 text-slate-400"}`}
+                                                            >
+                                                                {status}
+                                                            </span>
+                                                            <p
+                                                            className="mt-2 text-xs text-slate-400"
+                                                            >
+                                                                Uses: {invitation.uses}
+                                                                {" / "}
+                                                                {invitation.max_uses ?? "Unlimited"}
+                                                            </p>
+
+                                                            <p className="mt-1 text-xs text-slate-500">
+                                                                {invitation.expires_at ? `Expires: ${new Date(invitation.expires_at).toLocaleString()}` : "No expiry"}
+                                                            </p>
+                                                        </div>
+                                                        <div
+                                                        className="flex shrink-0 items-center gap-1"
+                                                        >
+                                                            <button
+                                                            type="button"
+                                                            onClick={() => void handleCopyInvitation(invitation.token)}
+                                                            title="Copy invitation link"
+                                                            className="rounded-lg p-2 text-blue-400 hover:bg-slate-800"
+                                                            >
+                                                                <Copy size={17} />
+                                                            </button>
+                                                            {active && (
+                                                                <button
+                                                                type="button"
+                                                                onClick={() => void handleRevokeInvitation(invitation)}
+                                                                title="Revoke invitation"
+                                                                className="rounded-lg p-2 text-red-400 hover:bg-slate-800"
+                                                                >
+                                                                    <Trash2 size={17} />
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+
+                                                </div>
+                                            )
+                                        })}
+                                    </div>
+                                )}
+                    </div>
+
+
+                </section>
             )}
 
             {/* Members */}

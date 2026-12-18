@@ -5,7 +5,7 @@ import { MessageCircle } from "lucide-react";
 import MessagePanel from "../features/chat/MessagePanel";
 import NotificationBell from "../features/notifications/NotificationBell";
 import { useConversations } from "../features/conversations/useConversations";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ShieldCheck, Settings } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import StoriesTray from "../features/stories/components/StoriesTray";
@@ -30,6 +30,32 @@ const ChatPage = () => {
     useConversations();
 
   const [requestedStoryId, setRequestedStoryId] = useState<number | null>(null);
+
+  const location = useLocation()
+
+  useEffect(() => {
+    const joinedConversationId = (
+      location.state as {joinedConversationId?: number} | null
+    )?.joinedConversationId;
+
+    if (!joinedConversationId || loading) {
+      return
+    }
+
+    const joinedConversation = conversations.find(
+      (conversation) => conversation.id === joinedConversationId
+    )
+
+    if (joinedConversation) {
+      setSelectedConversationId(joinedConversationId);
+
+      // Clear the navigation state so a refresh doesn't reopen it
+
+      window.history.replaceState({}, 
+        document.title, location.pathname
+      )
+    }
+  }, [location, conversations, loading])
 
   const handleOpenStoryFromNotification = (storyId: number) => {
     setRequestedStoryId(storyId);

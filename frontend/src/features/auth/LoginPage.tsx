@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { LockKeyhole, User, Eye, EyeOff } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 
 const LoginPage = () => {
     const [username, setUsername] = useState("");
@@ -12,6 +12,11 @@ const LoginPage = () => {
     const {login} = useAuth();
     
     const navigate = useNavigate();
+    const location = useLocation()
+
+    const returnTo = (location.state as {
+        from?: string
+    } | null)?.from ?? "/dashboard";
 
     const handleLogin = async (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -25,7 +30,7 @@ const LoginPage = () => {
                 password
             })
 
-            navigate("/dashboard", {replace: true})
+            navigate(returnTo, {replace: true})
         } catch (err){
             console.error(err);
             setError("Login error");
@@ -74,7 +79,7 @@ const LoginPage = () => {
                     <div className="relative">
                         <User className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-500"/>
                         <input 
-                            type="text"
+                            type={showPassword ? "text" : "password"}
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             placeholder="Enter your password"

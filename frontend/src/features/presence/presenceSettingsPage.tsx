@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ShieldCheck, UserX } from "lucide-react";
+import { ArrowLeft, ShieldCheck, UserX, Bell } from "lucide-react";
 
 import { presenceSettingsService, type  PresenceSettings, type PresenceVisibility } from "./presenceSettingsService";
 import { blockingService, type BlockedUser } from "./blockingService";
+
+import { notificationPreferencesService, type NotificationPreferences } from "../notifications/notificationPreferencesService";
 
 const visibilityOptions: {
     value: PresenceVisibility;
@@ -29,6 +31,14 @@ const visibilityOptions: {
 
 const PresenceSettingsPage = () => {
     const [settings, setSettings] = useState<PresenceSettings | null>(null)
+
+    // Notification preferences
+
+    const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences | null>(null)
+    const [loadingNotifications, setLoadingNotifications] = useState(true)
+    const [savingNotifications, setSavingNotifications] = useState(false)
+    const [notificationError, setNotificationError] = useState("");
+    const [notificationSuccess, setNotificationSuccess] = useState("");
 
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
@@ -56,6 +66,24 @@ const PresenceSettingsPage = () => {
         };
 
         loadSettings()
+    }, [])
+
+    useEffect(() => {
+        const loadNotificationPreferences = async () => {
+            try {
+                const data = await notificationPreferencesService.getPreferences();
+
+                setNotificationPreferences(data)
+            } catch {
+                setNotificationError(
+                    "Unable to loadnotification preferences."
+                )
+            } finally {
+                setLoadingNotifications(false)
+            }
+        }
+
+        loadNotificationPreferences()
     }, [])
 
     useEffect(() => {
@@ -104,6 +132,48 @@ const PresenceSettingsPage = () => {
             setError("Failed to save your privacy settings.")
         } finally {
             setSaving(false)
+        }
+    }
+
+    const updateNotificationPreference = (
+        field: keyof NotificationPreferences,
+        value: boolean
+    ) => {
+        if (!notificationPreferences) return;
+
+        setNotificationPreferences({
+            ...notificationPreferences,
+            [field]: value
+        });
+
+        setNotificationError("")
+        setNotificationSuccess("")
+    }
+
+    const handleSaveNotificationPreferences = async () => {
+        if (!notificationPreferences) return;
+
+        setSavingNotifications(true)
+        setNotificationError("")
+        setNotificationSuccess("")
+
+        try {
+            const updated = await notificationPreferencesService.updatePreferences({
+                message_notifications: notificationPreferences.message_notifications,
+                mention_notifications: notificationPreferences.mention_notifications,
+                story_reply_notifications: notificationPreferences.story_reply_notifications,
+                story_reaction_notifications: notificationPreferences.story_reaction_notifications
+            })
+
+            setNotificationPreferences(updated);
+
+            setNotificationSuccess("Notofication preferences saved successfuly")
+        } catch {
+            setNotificationError(
+                "Failed to save notification preferences."
+            )
+        } finally {
+            setSavingNotifications(false)
         }
     }
 
@@ -265,6 +335,140 @@ const PresenceSettingsPage = () => {
                             </label>
                         ))}
                     </div>
+                </section>
+
+                {/* Notification preferences */}
+
+                <section className="mb-6 rounded-xl border border-slate-800 bg-slate-900 p-6">
+                    <div className="flex items-center gap-3">
+                        <Bell className="text-blue-400" size={22}/>
+                        <div>
+                            <h2 className="text-lg font-semibold">
+                                Notification preferences
+                            </h2>
+                            <p className="mt-1 text-sm text-slate-400">
+                                Choose which notifications you want to receive.
+                            </p>
+                        </div>
+                    </div>
+
+                    {loadingNotifications ? 
+                    (
+                        <p className="mt-5 text-sm text-slate-400">
+                            Loading notification preferences
+                        </p>
+                    ) : notificationPreferences ? (<div>
+                        {/* message notifications */}
+                        <label className="flex cursor-pointer items-center justify-between 
+                        gap-4 rounded-lg border border-slate-800 p-4">
+                            <div>
+                                <p className="font-medium">
+                                    Message
+                                </p>
+                                <p className="mt-1 text-sm text-slate-400">Receive notifications when someone sends a message </p>
+
+                            </div>
+                            <input
+                            type="checkbox"
+                            checked={notificationPreferences.message_notifications}
+                            onChange={(event) => updateNotificationPreference(
+                                "message_notifications",
+                                event.target.checked
+                            )}
+                            className="h-5 w-5 shrink-0 accent-blue-500"
+                             />
+                        </label>
+
+                        {/* Mention notifications */}
+                        <label className="flex cursor-pointer items-center justify-between
+                        gap-4 rounded-lg border border-slate-800 p-4">
+                            <div>
+                                <p className="font-medium">
+                                    Mention Notifications
+                                </p>
+                                <p className="mt-1 text-sm text-slate-400">
+                                    Get notified when someone mentions you in a conversation.
+                                </p>
+                            </div>
+
+                            <input
+                            type="checkbox"
+                            checked={notificationPreferences.mention_notifications}
+                            onChange={(event) => updateNotificationPreference(
+                                "mention_notifications",
+                                event.target.checked
+                            )}
+                            className="h-5 w-5 shrink-0 accent-blue-500"
+                             />
+                        </label>
+
+                        {/* story reply notifications */}
+                        <label className="flex  cursor-pointer items-center justify-between gap-4
+                        rounded-lg border border-slate-800 p-4">
+                            <div>
+                                <p className="font-medium">
+                                    Story Reply Notifications
+                                </p>
+                                <p className="mt-1 text-sm text-slate-400">
+                                    Receive notifications when someone replies to your story.
+                                </p>
+                            </div>
+                            <input
+                            type="checkbox"
+                            checked={notificationPreferences.story_reply_notifications}
+                            onChange={(event) => updateNotificationPreference(
+                                "story_reply_notifications",
+                                event.target.checked
+                            )}
+                            className="h-5 w-5 shrink-0 accent-blue-500"
+                             />
+                        </label>
+                        {/* Story reaction notification */}
+                        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg
+                        border border-slate-800 p-4">
+                            <div>
+                                <p className="fon-medium">
+                                    Story Reaction Notifications
+                                </p>
+
+                                <p  className="mt-1 text-sm text-slate-400">
+                                    Get notified when someone reacts to your story.
+                                </p>
+
+                            </div>
+
+                            <input 
+                            type="checkbox"
+                            checked={notificationPreferences.story_reaction_notifications}
+                            onChange={(event) => updateNotificationPreference(
+                                "story_reaction_notifications",
+                                event.target.checked
+                            )}
+                            className="h-5 w-5 shrink-0 accent-blue-500"
+                            />
+                        </label>
+                        {notificationError && (
+                            <p className="text-sm text-red-400">
+                                {notificationError}
+                            </p>
+                        )}
+
+                        {notificationSuccess && (
+                            <p className="text-sm text-green-400">
+                                {notificationSuccess}
+                            </p>
+                        )}
+
+                        <button
+                        onClick={handleSaveNotificationPreferences}
+                        disabled={savingNotifications}
+                         className="rounded-lg bg-blue-600 px-5 py-2.5 font-medium 
+                        text-white transition  hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50">
+                            {savingNotifications ? "Saving..." : "Save Notification Preferences"}
+                        </button>
+                    </div>) : (<p className="mt-5 text-sm text-red-400">
+                        {notificationError || "Unable to load notification preferences."}
+                    </p>)}
                 </section>
 
                 {/* Blocked users */}

@@ -4,8 +4,8 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
-from .models import Notification
-from .serializers import NotificationSerializer
+from .models import Notification, NotificationPreference
+from .serializers import NotificationSerializer, NotificationPreferenceSerializer
 
 
 class NotificationListView(APIView):
@@ -123,3 +123,38 @@ class NotificationUnreadCountView(APIView):
         return Response({
             "unread_count": unread_count
         })
+
+class NotificationPreferenceView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        preferences, created = (
+            NotificationPreference.objects.get_or_create(
+                user=request.user
+            )
+        )
+
+        serializer = NotificationPreferenceSerializer(
+            preferences
+        )
+
+        return Response(serializer.data)
+
+    def patch(self, request):
+        preferences, created = (
+            NotificationPreference.objects.get_or_create(
+                user=request.user
+            )
+        )
+
+        serializer = NotificationPreferenceSerializer(
+            preferences,
+            data=request.data,
+            partial=True
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        serializer.save()
+
+        return Response(serializer.data)

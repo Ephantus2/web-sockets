@@ -15,7 +15,8 @@ from chat.models import (
 
 from notifications.models import (
     Notification,
-    NotificationOutbox
+    NotificationOutbox,
+    NotificationPreference
 )
 
 from notifications.tasks import create_message_notifications
@@ -94,6 +95,24 @@ class MessageNotificationTaskTests(TestCase):
         )
 
     def test_mentioned_user_receives_mention_notifications(self):
+        self.assertTrue(
+            MessageMention.objects.filter(
+                message=self.message,
+                user=self.mentioned_user
+            ).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.mentioned_user,
+                source_message=self.message
+            ).exists()
+        )
+
+        self.assertFalse(
+            hasattr(self.mentioned_user,
+                    "notification_preferences")
+        )
+
         create_message_notifications.run(
             self.message.id,
             [
@@ -241,3 +260,95 @@ class MessageNotificationTaskTests(TestCase):
             2
         )
 
+    def test_disabled_message_notifications_create_no_notification(self):
+        NotificationPreference.objects.create(
+            user=self.normal_user,
+            message_notifications=False
+        )
+
+        create_message_notifications.run(
+            self.message.id,
+            [self.normal_user.id]
+        )
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.normal_user,
+                source_message=self.message
+            ).exists()
+        )
+
+    def test_disabled_mentions_fall_back_to_message_notifications(self):
+        NotificationPreference.objects.create(
+            user=self.mentioned_user,
+            mention_notifications=False,
+            message_notifications=True
+        )
+
+        create_message_notifications.run(
+            self.message.id,
+            [self.mentioned_user.id]
+        )
+
+        notification = Notification.objects.get(
+            recipient=self.mentioned_user,
+            source_message=self.message
+        )
+
+        self.assertEqual(
+            notification.notification_type,
+            "MESSAGE"
+        )
+
+    def test_disabling_mentions_and_messages_creates_no_notifications(self):
+        NotificationPreference.objects.create(
+            user=self.mentioned_user,
+            mention_notifications=False,
+            message_notifications=False
+        )
+
+        create_message_notifications.run(
+            self.message.id,
+            [self.mentioned_user.id]
+        )
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.mentioned_user,
+                source_message=self.message
+            ).exists()
+        )
+
+    def test_disabled_story_reply_notifications_create_no_notification(self):
+        story = Story.objects.create(
+            user=self.sender,
+            media_type="IMAGE",
+            media_url="https://example.com/story.jpg",
+            public_id="test-story-reply-nootification",
+            file_size=1024,
+            expires_at=timezone.now() + timedelta(hours=24)
+        )
+
+        story_reply = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.sender,
+            content="Nice story!",
+            story_reply_to=story
+        )
+
+        NotificationPreference.objects.create(
+            user=self.normal_user,
+            story_reply_notifications=False
+        )
+
+        create_message_notifications.run(
+            story_reply.id,
+            [self.normal_user.id]
+        )
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.normal_user,
+                source_message=story_reply
+            ).exists()
+        )

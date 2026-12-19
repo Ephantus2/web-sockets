@@ -10,7 +10,7 @@ from channels.layers import get_channel_layer
 from asgiref.sync import async_to_sync
 
 from chat.models import Message, ConversationMute, MessageMention
-from .models import Notification, NotificationOutbox
+from .models import Notification, NotificationOutbox, NotificationPreference
 
 import logging
 
@@ -104,56 +104,110 @@ def create_message_notifications(message_id, recipient_ids, outbox_id=None):
 
         notifications = []
 
-        # Create or retrieve notifications transactionally.
+        # Load all existing preferences in one query
+        # missing preference records use the default: enabled
+
+        preferences_by_user = {
+            preference.user_id: preference
+            for preference in NotificationPreference.objects.filter(
+                user_id__in=eligible_recipient_ids
+            )
+        }
+
+        # create or retrieve notifications transactionally
 
         with transaction.atomic():
-
             for recipient in User.objects.filter(
                 id__in=eligible_recipient_ids
             ):
+                is_story_reply = (
+                    message.story_reply_to_id is not None
+                )
 
-                is_story_reply = message.story_reply_to_id is not None
-                is_mentioned = recipient.id in mentioned_user_ids
+                is_mentioned = (
+                    recipient.id in mentioned_user_ids
+                )
+
+
+                preference = preferences_by_user.get(
+                    recipient.id
+                )
+
+                # STORY REPLY takes priority over mentions.
 
                 if is_story_reply:
+                    if (
+                        preference is not None
+                        and not preference.story_reply_notifications
+                    ):
+                        continue
+
+                    notification_type = "STORY_REPLY"
+
                     notification_title = (
                         f"{message.sender} replied to your story"
                     )
 
                     notification_message = message.content[:200]
 
-                    notification_type = "STORY_REPLY"
+                    # A mention can fall back to an ordinary message.
 
                 elif is_mentioned:
-                    notification_title = (
-                        f"{message.sender} mentioned you."
-                    )
+                    # Missing preferences mean notifications are enabled.
+
+                    if (
+                        preference is None
+                        or preference.mention_notifications
+                    ):
+                        notification_type = "MENTION"
+
+                        notification_title = (
+                            f"{message.sender} mentioned you."
+                        )
+
+                        # If mentions are disabled, fall back to messages
+                        # when ordinary message notifications are enabled.
+
+                    elif preference.message_notifications:
+                        notification_type = "MESSAGE"
+
+                        notification_title = (
+                            f"{message.sender} sent you a message"
+                        )
+
+                    else:
+                        continue
 
                     notification_message = message.content[:200]
 
-                    notification_type = "MENTION"
+                # ordinary message
 
                 else:
+                    if(preference is not None
+                       and not preference.message_notifications):
+                        continue
+
+                    notification_type = "MESSAGE"
+
                     notification_title = (
                         f"{message.sender} sent you a message"
                     )
 
-                    notification_message = (
-                        message.content[:200]
+                    notification_message = message.content[:200]
+
+
+                notification, created = (
+                    Notification.objects.get_or_create(
+                        recipient=recipient,
+                        source_message=message,
+                        defaults={
+                            "sender": message.sender,
+                            "notification_type": notification_type,
+                            "title": notification_title,
+                            "message": notification_message,
+                            "conversation": message.conversation
+                        }
                     )
-
-                    notification_type = "MESSAGE"
-
-                notification, created = Notification.objects.get_or_create(
-                    recipient=recipient,
-                    source_message=message,
-                    defaults={
-                        "sender": message.sender,
-                        "notification_type": notification_type,
-                        "title": notification_title,
-                        "message": notification_message,
-                        "conversation": message.conversation
-                    }
                 )
                 notifications.append(notification)
 

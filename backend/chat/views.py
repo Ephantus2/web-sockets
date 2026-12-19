@@ -47,7 +47,7 @@ import logging
 
 from django.http import Http404
 
-from notifications.models import NotificationOutbox, Notification
+from notifications.models import NotificationOutbox, Notification, NotificationPreference
 from notifications.tasks import dispatch_pending_notification_outbox
 
 from django.utils import timezone
@@ -4043,87 +4043,110 @@ class StoryReactionView(APIView):
             defaults={"reaction": reaction}
         )
 
-        # Create one notification per reaction record
+        # Check wheather the story awner allows story reaction notifications.
+        # Missing preference records mean notifications are enabled.
 
-        notification, notification_created = (
-            Notification.objects.get_or_create(
-                source_story_reaction=story_reaction,
-                defaults={
-                    "recipient": story.user,
-                    "sender": request.user,
-                    "notification_type": "STORY_REACTION",
-                    "title": f"{request.user} reacted to your story",
-                    "message": reaction,
-                    "conversation": None
-                }
-            )
+        preference = NotificationPreference.objects.filter(
+            user_id=story.user_id
+        ).only(
+            "story_reaction_notifications"
+        ).first()
+
+        notifications_enabled = (
+            preference is None
+            or preference.story_reaction_notifications
         )
 
-        # If the user changes their reaction, update the existing 
-        # notification instead of creating another one
+        notification_created = False
 
-        if not notification_created:
-            notification.sender = request.user
+        if notifications_enabled:
+            # Create one notification per reaction record.
 
-            notification.notification_type = "STORY_REACTION"
-            notification_title = f"{request.user} reacted to your story"
-
-            notification.message = reaction
-            notification.is_read = False
-            notification.created_at = timezone.now()
-
-            notification.save(
-                update_fields=[
-                    "sender",
-                    "notification_type",
-                    "title",
-                    "message",
-                    "is_read",
-                    "created_at",
-                ]
-            )
-
-        # Deliver the persistent notification after the transaction commits
-
-        def broadcast_story_reaction():
-            channel_layer = get_channel_layer()
-
-            if channel_layer is None:
-                return
-
-            event = {
-                "id": notification.id,
-                "sender": (
-                    str(notification.sender)
-
-                    if notification.sender else None
-                ),
-                "notification_type": notification.notification_type,
-                "title": notification.title,
-                "message": notification.message,
-                "conversation": None,
-                "story_id": story.id,
-                "is_read": notification.is_read,
-                "created_at": notification.created_at.isoformat()
-            }
-
-            try:
-                async_to_sync(channel_layer.group_send)(
-                    f"user_{story.user_id}_notifications",
-                    {
-                        "type": "notification_message",
-                        "notification": event
+            notification, notification_created = (
+                Notification.objects.get_or_create(
+                    source_story_reaction=story_reaction,
+                    defaults = {
+                        "recipient": story.user,
+                        "sender": request.user,
+                        "notification_type": "STORY_REACTION",
+                        "title": f"{request.user} reacted to your story",
+                        "message": reaction,
+                        "conversation": None
                     }
                 )
+            )
 
-            except Exception:
-                logger.exception(
-                    "Failed to broadcast story reaction notificatio"
-                    "for story %s",
-                    story.id
+            # Update the existing notifications whn the user
+            # changes their reaction.
+
+            if not notification_created:
+                notification.sender = request.user
+
+                notification.notification_type = "STORY_REACTION"
+
+                notification.title = (
+                    f"{request.user} reacted to your story"
                 )
 
-        transaction.on_commit(broadcast_story_reaction)
+                notification.message = reaction
+
+                notification.is_read = False
+
+                notification.created_at = timezone.now()
+
+                notification.save(
+                    update_fields=[
+                        "sender",
+                        "notification_type",
+                        "title",
+                        "message",
+                        "is_read",
+                        "created_at"
+                    ]
+                )
+
+
+            # Deliver the persistent notification after the 
+            # transaction commits
+
+            def broadcast_story_reaction():
+                channel_layer = get_channel_layer()
+
+                if channel_layer is None:
+                    return
+
+                event = {
+                    "id": notification.id,
+                    "sender": (
+                        str(notification.sender)
+                        if notification.sender else None
+                    ),
+                    "notification_type": notification.notification_type,
+                    "title": notification.title,
+                    "message": notification.message,
+                    "conversation": None,
+                    "story_id": story.id,
+                    "is_read": notification.is_read,
+                    "created_at": notification.created_at.isoformat()
+
+                }
+
+                try:
+                    async_to_sync(channel_layer.group_send)(
+                        f"user_{story.user_id}_notifications",
+                        {
+                            "type": "notification_message",
+                            "notification": event
+                        }
+                    )
+
+                except Exception:
+                    logger.exception(
+                        "failed to broadcast story reaction notification"
+                        "for story %s",
+                        story.id
+                    )
+            transaction.on_commit(broadcast_story_reaction)
 
         return Response(
             {

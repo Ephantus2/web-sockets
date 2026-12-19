@@ -1,6 +1,6 @@
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
-from notifications.models import Notification
+from notifications.models import Notification, NotificationPreference
 
 User = get_user_model()
 
@@ -168,3 +168,107 @@ class NotificationAPITests(APITestCase):
         notification.refresh_from_db()
 
         self.assertFalse(notification.is_read)
+
+class NotificationPreferenceAPITests(APITestCase):
+    def setUp(self):
+        self.alice = User.objects.create_user(
+            username="alice",
+            password="testpassword123"
+        )
+
+        self.bob = User.objects.create_user(
+            username="bob",
+            password="testpassword123"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        self.url = "/api/notifications/preferences/"
+
+    def test_get_creates_default_preferences(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertTrue(
+            response.data["message_notifications"]
+        )
+
+        self.assertTrue(
+            response.data["mention_notifications"]
+        )
+
+        self.assertTrue(
+            response.data["story_reply_notifications"]
+        )
+
+        self.assertTrue(
+            response.data["story_reaction_notifications"]
+        )
+
+        self.assertTrue(
+            NotificationPreference.objects.filter(
+                user=self.alice
+            ).exists()
+        )
+
+    def test_patch_updates_only_selected_preferences(self):
+        self.client.patch(self.url)
+
+        response = self.client.patch(
+            self.url,
+            {
+                "message_notifications": False,
+                "mention_notifications": False
+            },
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertFalse(
+            response.data["message_notifications"]
+        )
+
+        self.assertTrue(
+            response.data["story_reply_notifications"]
+        )
+
+        self.assertTrue(
+            response.data["story_reaction_notifications"]
+        )
+
+    def test_preferences_are_isolated_per_user(self):
+        self.client.patch(
+            self.url,
+            {"message_notifications": False},
+            format="json"
+        )
+
+        self.client.force_authenticate(user=self.bob)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertTrue(
+            response.data["message_notifications"]
+        )
+
+    def test_unknown_preference_field_is_rejected(self):
+        response = self.client.patch(
+            self.url,
+            {"some_other_setting": False},
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_invalid_boolean_value_is_rejected(self):
+        response = self.client.patch(
+            self.url,
+            {"message_notifications": "not-a-boolean"},
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 400)

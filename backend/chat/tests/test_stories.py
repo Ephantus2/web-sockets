@@ -7,8 +7,9 @@ from rest_framework.test import APITestCase
 from rest_framework import status
 from django.core.files.uploadedfile import SimpleUploadedFile
 
-from chat.models import Story,StoryView
+from chat.models import Story,StoryView, StoryReaction
 from accounts.models import UserBlock
+from notifications.models import Notification, NotificationPreference
 
 User = get_user_model()
 
@@ -360,3 +361,162 @@ class StoryFeedTests(APITestCase):
 
         self.assertEqual(len(own_group["stories"]), 1)
         self.assertTrue(own_group["has_unseen"])
+
+class StoryReactionNotificationPreferenceTests(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="story_owner",
+            password="testpassword123"
+        )
+
+        self.reactor = User.objects.create_user(
+            username="story_reactor",
+            password="testpassword123"
+        )
+
+        self.story = Story.objects.create(
+            user=self.owner,
+            media_type=Story.MediaType.IMAGE,
+            media_url="https://example.com/story.jpg",
+            public_id="test/story-reaction-preference",
+            file_size=1024,
+            expires_at=timezone.now() + timedelta(hours=24)
+        )
+
+        self.url = reverse(
+            "story-reactions",
+            kwargs={"story_id": self.story.id}
+        )
+
+    @patch("chat.views.get_channel_layer")
+
+    def test_disabled_reaction_notifications_still_save_reaction(
+        self, mock_get_channel_layer
+    ):
+        NotificationPreference.objects.create(
+            user=self.owner,
+            story_reaction_notifications=False
+        )
+
+        self.client.force_authenticate(user=self.reactor)
+
+        response = self.client.post(
+            self.url,
+            {"reaction": StoryReaction.ReactionType.HEART},
+            format="json"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK
+        )
+
+        self.assertTrue(
+            StoryReaction.objects.filter(
+                story=self.story,
+                user=self.reactor,
+                reaction=StoryReaction.ReactionType.HEART
+            ).exists()
+        )
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.owner,
+                notification_type="STORY_REACTION"
+            ).exists()
+        )
+
+        self.assertFalse(
+            response.data["notification_created"]
+        )
+
+        mock_get_channel_layer.assert_not_called()
+
+    @patch("chat.views.get_channel_layer")
+    def test_enabled_reaction_notitications_create_notification(
+        self, mock_get_channel_layer
+    ):
+        mock_channel_layer = mock_get_channel_layer.return_value
+
+
+        self.client.force_authenticate(user=self.reactor)
+
+        with self.captureOnCommitCallbacks(execute=True):
+
+            response = self.client.post(
+                self.url,
+                {
+                    "reaction":
+                    StoryReaction.ReactionType.HEART
+                },
+                format="json"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.assertTrue(response.data["notification_created"])
+
+        notification = Notification.objects.get(
+            recipient = self.owner,
+            source_story_reaction__story=self.story
+        )
+
+        self.assertEqual(
+            notification.notification_type,
+            "STORY_REACTION"
+        )
+
+        self.assertEqual(
+            notification.message,
+            StoryReaction.ReactionType.HEART
+        )
+
+        mock_channel_layer.group_send.assert_called_once()
+
+    def test_changing_existing_reaction_updates_notification(self):
+        self.client.force_authenticate(user=self.reactor)
+
+        first_response = self.client.post(
+            self.url,
+            {
+                "reaction": StoryReaction.ReactionType.HEART
+            },
+            format="json"
+        )
+
+        self.assertEqual(first_response.status_code, status.HTTP_200_OK)
+
+        notification = Notification.objects.get(
+            recipient=self.owner,
+            source_story_reaction__story=self.story
+        )
+
+        original_notification_id = notification.id
+
+        second_response = self.client.post(
+            self.url,
+            {"reaction": 
+             StoryReaction.ReactionType.FIRE},
+             format="json"
+        )
+
+        self.assertEqual(second_response.status_code, status.HTTP_200_OK)
+
+        notification.refresh_from_db()
+
+        self.assertEqual(notification.id, original_notification_id)
+
+        self.assertEqual(notification.notification_type, "STORY_REACTION")
+
+        self.assertEqual(
+            notification.message,
+            StoryReaction.ReactionType.FIRE
+        )
+
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.owner,
+                source_story_reaction__story=self.story
+            ).count(),
+            1
+        )

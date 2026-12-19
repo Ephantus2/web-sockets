@@ -140,3 +140,23 @@ class NotificationOutbox(models.Model):
 
     def __str__(self):
         return f"Outbox event for message {self.message_id}"
+
+class NotificationPreference(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notification_preferences"
+    )
+
+    message_notifications = models.BooleanField(default=True)
+
+    mention_notifications = models.BooleanField(default=True)
+
+    story_reply_notifications = models.BooleanField(default=True)
+
+    story_reaction_notifications = models.BooleanField(default=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Notification preferences for {self.user}"

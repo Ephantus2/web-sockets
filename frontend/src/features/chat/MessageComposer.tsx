@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, type FormEvent } from "react";
+import { useState, useRef, useEffect, type FormEvent, type KeyboardEvent } from "react";
 import { Send, Paperclip, X, CalendarClock } from "lucide-react";
 import linkPreviewService, {
   type LinkMetadata,
@@ -11,6 +11,12 @@ interface ComposerServerError {
   retry_after?: number;
 }
 
+interface MentionCandidate {
+  id: number;
+  username: string;
+  display_name: string;
+}
+
 interface MessageComposerProps {
   conversationId: number;
   onSend: (content: string, files: File[]) => Promise<void>;
@@ -21,6 +27,7 @@ interface MessageComposerProps {
   serverErrorId: number;
   templateToInsert?: string | null;
   onTemplateInserted?: () => void;
+  mentionCandidates?: MentionCandidate[];
 }
 
 function extractUrl(text: string): string | null {
@@ -44,7 +51,8 @@ function MessageComposer({
   serverError,
   serverErrorId,
   templateToInsert,
-  onTemplateInserted
+  onTemplateInserted,
+  mentionCandidates = [],
 }: MessageComposerProps) {
   const [content, setContent] = useState(() => {
     try{
@@ -67,6 +75,17 @@ function MessageComposer({
   const [showSchedule, setShowSchedule] = useState(false);
   const [scheduledFor, setScheduledFor] = useState("");
   const [scheduling, setScheduling] = useState(false);
+
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+
+  const [mentionStart, setMentionStart] = useState<number | null>(null)
+  const [activeMentionIndex, setActiveMentionIndex] = useState(0)
+
+  const messageInputRef = useRef<HTMLInputElement | null>(null)
+
+  const filteredMentionCandidates = mentionQuery === null ? [] : mentionCandidates.filter((candidate) => candidate.username.toLowerCase().startsWith(
+    mentionQuery.toLowerCase()
+  ))
 
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTypingRef = useRef(false);
@@ -201,6 +220,8 @@ function MessageComposer({
     }, 2000);
   };
 
+
+
   useEffect(() => {
     if (templateToInsert === null || templateToInsert === undefined){
       return
@@ -209,6 +230,108 @@ function MessageComposer({
     handleTyping(templateToInsert)
     onTemplateInserted?.()
       }, [templateToInsert])
+
+  const handleMessageChange = (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const value = event.target.value;
+    const cursorPosition = event.target.selectionStart ?? value.length;
+
+    handleTyping(value)
+
+    const textBeforeCursor = value.slice(0, cursorPosition);
+
+    const match = textBeforeCursor.match(
+      /(?:^|\s)@([\w.@+-]*)$/,
+    )
+
+    if (match && mentionCandidates.length > 0) {
+      const query = match[1];
+
+      const start = cursorPosition - match[0].length + match[0].indexOf("@")
+
+      setMentionStart(start)
+      setMentionQuery(query)
+      setActiveMentionIndex(0)
+    } else {
+      setMentionQuery(null)
+      setMentionStart(null)
+    }
+  }
+
+  const selectMention = (candidate: MentionCandidate) => {
+    if (mentionStart === null) {
+      return
+    }
+
+    const input = messageInputRef.current;
+
+    const cursorPosition = input?.selectionStart ?? content.length;
+
+    const beforeMention = content.slice(0, mentionStart)
+
+    const afterMention = content.slice(cursorPosition)
+
+    const insertedText = `@${candidate.username} `;
+
+    const updatedContent = beforeMention + insertedText + afterMention;
+
+    handleTyping(updatedContent);
+    setMentionQuery(null);
+    setMentionStart(null);
+
+    const newCursorPosition = beforeMention.length + insertedText.length;
+
+    requestAnimationFrame(() => {
+      input?.focus();
+      input?.setSelectionRange(
+        newCursorPosition,
+        newCursorPosition,
+      )
+    })
+  }
+
+  const handleMentionKeyDown = (
+    event: KeyboardEvent<HTMLInputElement>
+  ) => {
+    if (
+      mentionQuery === null || filteredMentionCandidates.length === 0
+    ) {
+      return
+    }
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+
+      setActiveMentionIndex((previous) => (previous + 1) %
+    filteredMentionCandidates.length,)
+    }
+
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+
+      setActiveMentionIndex((previous) => (previous + 1) % filteredMentionCandidates.length,)
+    }
+
+    if (event.key === "ArrorUp") {
+      event.preventDefault()
+
+      setActiveMentionIndex((previous) => previous === 0 ? filteredMentionCandidates.length - 1 : previous - 1)
+    }
+
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+
+      selectMention(
+        filteredMentionCandidates[activeMentionIndex]
+      )
+    }
+
+    if (event.key === "Escape") {
+      setMentionQuery(null);
+      setMentionStart(null)
+    }
+  }
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const newFiles = Array.from(event.target.files ?? []);
@@ -469,16 +592,51 @@ function MessageComposer({
       >
         <Paperclip size={20} />
       </button>
-      <input
-        type="text"
-        value={content}
-        onChange={(event) => handleTyping(event.target.value)}
-        placeholder="Type your message..."
-        maxLength={5000}
-        disabled={disabled || sending}
-        className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800
-            px-4 py-3 text-sm text-white outline-none placeholder:text-slate-500 focus:border-blue-500 disabled:opacity-50"
-      />
+      <div>
+        <input
+         ref={messageInputRef}
+         type="text"
+         value={content}
+         onChange={handleMessageChange}
+         onKeyDown={handleMentionKeyDown}
+         placeholder="Type your message..."
+         maxLength={5000}
+         disabled={disabled || sending}
+         className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-3
+         text-sm text-white outline-none placeholder:text-slate-500 focus:border-blue-500 disabled:opacity-50"
+         />
+         {mentionQuery !== null && filteredMentionCandidates.length > 0 && (
+          <div className="absolute botton-full left-0 z-50 mb-2 max-h-56
+          w-full overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-xl">
+            {filteredMentionCandidates.map((candidate, index) => (
+              <button
+              key={candidate.id}
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => selectMention(candidate)}
+              className={`flex w-full items-center gap-3 rounded-lg
+                px-3 py-2 text-left transition ${
+                  index === activeMentionIndex ? "bg-blue-600 text-white" :
+                  "text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                <div className="flex h-8 w-8 items-center justify-center rounded-full
+                bg-slate-700 text-sm font-semibold">
+                  {candidate.display_name.charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">
+                    {candidate.display_name}
+                  </p>
+                  <p className="truncate text-xs text-slate-400">
+                    @{candidate.username}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+         )}
+      </div>
       {onSchedule && (
         <button
           type="button"

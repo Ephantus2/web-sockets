@@ -201,6 +201,39 @@ class Message(models.Model):
 
     def __str__(self):
         return f"{self.sender} - {self.conversation_id}"
+
+class MessageMention(models.Model):
+    message = models.ForeignKey(
+        Message,
+        on_delete=models.CASCADE,
+        related_name="mentions"
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="message_mentions"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "user"],
+                name="unique_message_mention"
+            )
+        ]
+
+        indexes = [
+            models.Index(
+                fields=["user", "message"],
+                name="chat_user_mention_idx"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.user} mentioned in message {self.message_id}"
     
 class MessageRead(models.Model):
     message = models.ForeignKey(

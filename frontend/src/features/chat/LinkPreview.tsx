@@ -1,8 +1,10 @@
 import {useEffect, useState} from "react"
 import linkPreviewService, {type LinkMetadata} from "../../services/linkPreviewService"
+import type { MessageMention } from "./types";
 
 type LinkPreviewProps = {
-    content: string
+    content: string;
+    mentions?: MessageMention[]
 };
 
 //  Cache requests acress message components.
@@ -97,8 +99,51 @@ function extractUrls(content: string): string[] {
     url.replace(/[.,!?;:)]+$/, ""))
 }
 
+function renderTextWithMentions( 
+    text: string,
+    mentions: MessageMention[],
+){
+    if (mentions.length === 0) {
+        return text
+    }
+
+    const usernames = new Set(
+        mentions.map((mention) => mention.username.toLowerCase())
+    )
+
+    const escapedUsername = [...usernames]
+    .map((username) => username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+
+    if (!escapedUsername) {
+        return text;
+    }
+
+    const mentionRegex = new RegExp(
+        `(@(?:${escapedUsername}))(?=$|[\\s.,!?;:])`,
+        "gi"
+    )
+
+    return text.split(mentionRegex).map((part, index) => {
+        const username = part.slice(1).toLowerCase();
+
+        if (part.startsWith("@") && usernames.has(username)){
+            return (
+                <span
+                key={index}
+                className="rounded bg-blue-500/20 px-1 font-semibold text-blue-400"
+                >
+                    {part}
+                </span>
+            )
+        }
+        return part;
+    })
+}
+
 export default function LinkPreview({
     content,
+    mentions = [],
 }: LinkPreviewProps) {
     const urls = extractUrls(content);
 
@@ -165,7 +210,7 @@ export default function LinkPreview({
 
                     return (
                         <span key={index}>
-                            {part}
+                            {renderTextWithMentions(part, mentions)}
                         </span>
                     )
                 })}

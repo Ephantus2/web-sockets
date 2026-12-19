@@ -1752,7 +1752,7 @@ const MessagePanel = ({
                           </button>
                         )}
                         {message.content && (
-                          <LinkPreview content={message.content} />
+                          <LinkPreview content={message.content} mentions={message.mentions} />
                         )}
 
                         {message.attachments &&
@@ -2206,6 +2206,10 @@ const MessagePanel = ({
         serverErrorId={serverErrorId}
         templateToInsert={templateToInsert}
         onTemplateInserted={() => setTemplateToInsert(null)}
+        mentionCandidates={
+          currentConversation?.is_group ?
+          currentConversation.participant_details.filter((participant) => participant.id !== user?.id) : []
+        }
       />
 
       {forwardingMessage && (

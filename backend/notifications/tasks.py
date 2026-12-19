@@ -9,7 +9,7 @@ from django.utils import timezone
 from channels.layers import get_channel_layer
 from asgiref.sync import async_to_sync
 
-from chat.models import Message, ConversationMute
+from chat.models import Message, ConversationMute, MessageMention
 from .models import Notification, NotificationOutbox
 
 import logging
@@ -82,6 +82,12 @@ def create_message_notifications(message_id, recipient_ids, outbox_id=None):
             "conversation"
         ).get(id=message_id)
 
+        mentioned_user_ids = set(
+            MessageMention.objects.filter(
+                message=message
+            ).values_list("user_id", flat=True)
+        )
+
         muted_user_ids = set(
             ConversationMute.objects.filter(
                 conversation=message.conversation,
@@ -107,26 +113,32 @@ def create_message_notifications(message_id, recipient_ids, outbox_id=None):
             ):
 
                 is_story_reply = message.story_reply_to_id is not None
+                is_mentioned = recipient.id in mentioned_user_ids
 
                 if is_story_reply:
-                    story = message.story_reply_to
-
                     notification_title = (
                         f"{message.sender} replied to your story"
                     )
 
-                    notification_message = (
-                        message.content[:200]
-                    )
+                    notification_message = message.content[:200]
 
                     notification_type = "STORY_REPLY"
+
+                elif is_mentioned:
+                    notification_title = (
+                        f"{message.sender} mentioned you."
+                    )
+
+                    notification_message = message.content[:200]
+
+                    notification_type = "MENTION"
 
                 else:
                     notification_title = (
                         f"{message.sender} sent you a message"
                     )
 
-                    notifycation_message = (
+                    notification_message = (
                         message.content[:200]
                     )
 

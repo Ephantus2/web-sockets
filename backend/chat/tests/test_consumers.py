@@ -11,7 +11,7 @@ from django.test import TransactionTestCase, override_settings
 
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from chat.models import Conversation, Message
+from chat.models import Conversation, Message, MessageMention
 from config.asgi import application
 from chat.rate_limit import RateLimitBackendUnavailable
 from notifications.models import NotificationOutbox
@@ -369,6 +369,126 @@ class ChatConsumerTests(TransactionTestCase):
 
             self.assertTrue(
                 await self.message_exists()
+            )
+
+            mock_notification_task.assert_called_once()
+
+            await communicator.disconnect()
+
+        async_to_sync(run_test)()
+
+    @patch("chat.consumers.dispatch_pending_notification_outbox.delay")
+    @patch("chat.consumers.check_message_rate_limit", new_callable=AsyncMock)
+    def test_group_message_mentions_multiple_members(
+        self,
+        mock_rate_limit,
+        mock_notification_task
+    ):
+        mock_rate_limit.return_value = (True, 0)
+
+        # create a dedicated group.
+
+        group = Conversation.objects.create(
+            name="WebSocket Mention Group",
+            is_group=True
+        )
+
+        group.participants.add(
+            self.alice,
+            self.bob,
+            self.charlie
+        )
+
+        token = self.get_token(self.alice)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{group.id}/?token={token}",
+            headers=[
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        @database_sync_to_async
+        def get_mentioned_usernames(message_id):
+            return list(
+                MessageMention.objects.filter(
+                    message_id=message_id
+                ).values_list(
+                    "user__username",
+                    flat=True
+                )
+            )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected, Close code: {close_code}"
+            )
+
+            welcome = await communicator.receive_json_from()
+
+            self.assertEqual(
+                welcome["type"],
+                "connection_established"
+            )
+
+            client_message_id = "group-mention-test-123"
+
+            await communicator.send_json_to({
+                "message": "Hello @bob and @charlie!",
+                "client_message_id": client_message_id
+            })
+
+            response = await communicator.receive_json_from()
+
+            self.assertEqual(
+                response["type"],
+                "chat_message"
+            )
+
+            message_data = response["message"]
+
+            self.assertEqual(
+                message_data["content"],
+                "Hello @bob and @charlie!"
+            )
+
+            self.assertEqual(
+                response["client_message_id"],
+                client_message_id
+            )
+
+            # Verify mentions in the websocket response.
+
+            response_usernames = {
+                mention["username"]
+                for mention in message_data["mentions"]
+            }
+
+            self.assertSetEqual(
+                response_usernames,
+                {"bob", "charlie"}
+            )
+
+            # Verify mentions were persisted in the database.
+
+            mentioned_usernames = await get_mentioned_usernames(
+                message_data["id"]
+            )
+
+            self.assertSetEqual(
+                set(mentioned_usernames),
+                {"bob", "charlie"}
+            )
+
+            # The sender must not mention themselves
+
+            self.assertNotIn(
+                "alice",
+                mentioned_usernames
             )
 
             mock_notification_task.assert_called_once()

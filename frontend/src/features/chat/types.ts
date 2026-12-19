@@ -7,6 +7,12 @@ export interface MessageAttachment {
     uploaded_at: string;
 }
 
+export interface MessageMention {
+    id: number;
+    username: string;
+    display_name: string;
+}
+
 export interface Message {
     id: number;
     conversation: number;
@@ -35,6 +41,7 @@ export interface Message {
     story_reply_type: "IMAGE" | "VIDEO" | null;
     story_reply_caption: string | null;
     story_reply_owner: string | null;
+    mentions?: MessageMention[];
 }
 
 export interface PaginatedMessages {
@@ -97,3 +104,4 @@ export interface MessageTemplateWritePayload {
     title: string;
     content: string;
 }
+

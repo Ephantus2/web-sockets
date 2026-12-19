@@ -24,6 +24,8 @@ from .rate_limit import (
 from django.db.models import Q
 from accounts.models import UserBlock
 
+from .mentions import sync_message_mentions
+
 logger = logging.getLogger(__name__)
 
 @database_sync_to_async
@@ -91,7 +93,19 @@ def save_message(
             "reply_content": (
                 message.reply_to.content
                 if message.reply_to else None
-            )
+            ),
+            "mentions": [
+                {
+                    "id": mention.user_id,
+                    "username": mention.user.username,
+                    "display_name": (
+                        mention.user.get_full_name().strip()
+                        or mention.user.username
+                    )
+                }
+                for mention in 
+                message.mentions.select_related("user").all()
+            ],
         }
 
     def get_existing_message():
@@ -189,6 +203,10 @@ def save_message(
                 reply_to=reply_to_message,
                 client_message_id=client_message_id
             )
+
+            # Extract and save group mentions in the same transaction
+
+            mentions = sync_message_mentions(message)
 
             # Update conversation activity timestamp.
 
@@ -404,6 +422,17 @@ def get_missed_messages(conversation_id, user, last_message_id):
                  message.reply_to.content if message.reply_to
                  else None
              ),
+             "mentions": [
+                 {
+                     "id": mention.user_id,
+                     "username": mention.user.username,
+                     "display_name": (
+                         mention.user.get_full_name().strip()
+                         or mention.user.username
+                     )
+                 }
+                 for mention in message.mentions.select_related("user").all()
+             ]
         }
         for message in messages
     ]

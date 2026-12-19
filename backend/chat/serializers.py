@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import (Conversation, Message, MessageEditHistory, MessageReaction, 
+from .models import (Conversation, Message, MessageEditHistory, MessageMention, MessageReaction, 
                      MessageBookmark, MessageAttachment, ScheduledMessage,
                      MessageTemplate, MessageReport, Story)
 
@@ -25,6 +25,7 @@ class ConversationSerializer(serializers.ModelSerializer):
         return [
             {
                 "id": participant.id,
+                "username": participant.username,
                 "display_name": (
                     participant.get_full_name()
                     or participant.get_username()
@@ -93,6 +94,24 @@ class MessageReactionSerializer(serializers.ModelSerializer):
             "user",
             "created_at"
         ]
+
+class MessageMentionSerializer(serializers.ModelSerializer):
+    id = serializers.IntegerField(source="user.id", read_only=True)
+
+    username = serializers.CharField(
+        source="user.username",
+        read_only=True
+    )
+
+    display_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MessageMention
+
+        fields = ["id", "username", "display_name"]
+
+    def get_display_name(self, obj):
+        return obj.user.get_full_name().strip() or obj.user.username
 
 class MessageSerializer(serializers.ModelSerializer):
     content = serializers.CharField(
@@ -179,6 +198,11 @@ class MessageSerializer(serializers.ModelSerializer):
         allow_null=True
     )
 
+    mentions = MessageMentionSerializer(
+        many=True,
+        read_only=True
+    )
+
 
     class Meta:
         model = Message
@@ -210,6 +234,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "story_reply_type",
             "story_reply_caption",
             "story_reply_owner",
+            "mentions",
         ]
 
         read_only_fields = [

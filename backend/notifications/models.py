@@ -7,6 +7,7 @@ from django.db.models import constraints
 class Notification(models.Model):
     NOTIFICATION_TYPES = [
         ("MESSAGE", "New Message"),
+        ("MENTION", "Mentioned You"),
         ("STORY_REPLY", "Story Reply"),
         ("GROUP", "Group Activity"),
         ("SYSTEM", "System Notification"),

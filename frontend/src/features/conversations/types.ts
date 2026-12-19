@@ -18,5 +18,6 @@ export interface UnreadConversation {
 
 export interface ConversationParticipant {
     id: number;
+    username: string;
     display_name: string;
 }

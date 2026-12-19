@@ -80,6 +80,8 @@ from rest_framework.throttling import ScopedRateThrottle
 
 from django.contrib.auth import get_user_model
 
+from .mentions import sync_message_mentions
+
 User = get_user_model()
 
 
@@ -1071,6 +1073,8 @@ class MessageListCreateView(APIView):
                     reply_to=reply_to_message
                 )
 
+                mentions = sync_message_mentions(message)
+
                 conversation.save(update_fields=["updated_at"])
 
                 # 2. Identify recipients
@@ -1409,6 +1413,8 @@ class MessageUpdateDeleteView(APIView):
                     is_edited=True,
                     edited_at=timezone.now()
                 )
+
+                sync_message_mentions(message)
 
             message_data = MessageSerializer(message).data
 

@@ -8,7 +8,9 @@ from django.test import TestCase, override_settings
 
 from rest_framework.test import APIClient
 
-from chat.models import Conversation, Message, MessageEditHistory, MessageReaction, MessageBookmark, MessageAttachment, ConversationMute, ConversationArchive
+from chat.models import (Conversation, Message, MessageEditHistory,
+                          MessageReaction, MessageBookmark, MessageAttachment,
+                            ConversationMute, ConversationArchive, MessageMention)
 from notifications.models import Notification, NotificationOutbox
 
 from unittest.mock import mock_open, patch
@@ -344,6 +346,138 @@ class ChatAPITests(TestCase):
         self.assertEqual(message.content, "Updated message")
         self.assertTrue(message.is_edited)
         self.assertIsNotNone(message.edited_at)
+
+    def test_group_message_can_mention_multiple_members(self):
+        # Create a group conversation.
+
+        group = Conversation.objects.create(
+            name="Mention Test Group",
+            is_group=True
+        )
+
+        group.participants.add(
+            self.alice,
+            self.bob,
+            self.charlie
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/conversations/{group.id}/messages/",
+            {
+                "content": "Hello @bob and @charlie"
+            },
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        message = Message.objects.get(
+            id=response.data["id"]
+        )
+
+        # Verify the mentions were persisted.
+
+        mentioned_usernames = set(
+            MessageMention.objects.filter(
+                message=message
+            ).values_list("user__username", flat=True)
+        )
+
+        self.assertSetEqual(
+            mentioned_usernames,
+            {"bob", "charlie"}
+        )
+
+        # Verify mentions are included in the API response.
+        response_usernames = {
+            mention["username"]
+            for mention in response.data["mentions"]
+        }
+
+        self.assertEqual(
+            response_usernames,
+            {"bob", "charlie"}
+        )
+
+    def test_editing_group_message_updates_mentions(self):
+        group = Conversation.objects.create(
+            name="Mention Edit Test Group",
+            is_group=True
+        )
+
+        group.participants.add(
+            self.alice,
+            self.bob,
+            self.charlie
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        # First synchronize the original mention through the API.
+        # The message is initially created, so create a fresh
+        # message through the REST endpoint instead.
+
+        response = self.client.post(
+            f"/api/conversations/{group.id}/messages/",
+            {
+                "content": "Original mention: @bob"
+            },
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        message = Message.objects.get(
+            id=response.data["id"]
+        )
+
+        self.assertSetEqual(
+            set(
+                message.mentions.values_list(
+                    "user__username",
+                    flat=True
+                )
+            ),
+            {"bob"}
+        )
+
+        # Edit the message to mention Charlie instead.
+
+        response = self.client.patch(
+            f"/api/conversations/{group.id}/messages/{message.id}/",
+            {
+                "content": "Updated mention: @charlie"
+            },
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        message.refresh_from_db()
+
+        mentioned_usernames = set(
+            message.mentions.values_list(
+                "user__username",
+                flat=True
+            )
+        )
+
+        self.assertSetEqual(
+            mentioned_usernames,
+            {"charlie"}
+        )
+
+        response_usernames = {
+            mention["username"]
+            for mention in response.data["mentions"]
+        }
+
+        self.assertSetEqual(
+            response_usernames,
+            {"charlie"}
+        )
 
     def test_user_cannot_edit_another_users_message(self):
         message = Message.objects.create(

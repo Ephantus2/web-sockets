@@ -330,6 +330,12 @@ CELERY_BEAT_SCHEDULE = {
         "task": "accounts.tasks.cleanup_stale_presence_connections",
         "schedule": 15.0,
     },
+
+    "delete-expired-messages-every-minute": {
+        "task": "chat.tasks.deleted_expired_messages",
+        "schedule": 60.0,
+        "args": (500,),
+    }
 }
 
 # production  security

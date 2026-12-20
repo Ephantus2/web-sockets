@@ -8,7 +8,7 @@ from .models import (Conversation, Message, MessageReaction,
                      MessageEditHistory, MessageBookmark, MessageAttachment,
                        Poll, PollOption, PollVote, ScheduledMessage,
                        MessageTemplate, MessageReport, ConversationMute,  ConversationArchive, Story, StoryView, StoryReaction,
-                       GroupInvitation)
+                       GroupInvitation, calculate_message_expiry)
 from .serializers import (
     ConversationSerializer,
     MessageSerializer,
@@ -858,6 +858,140 @@ class ConversationMuteView(APIView):
             "is_muted": False
         }, status=status.HTTP_200_OK)
 
+class DisappearingMessageSettingsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    ALLOWED_EXPIRY_OPTIONS = {
+        "24_hours",
+        "7_days",
+        "90_days"
+    }
+
+    def get_conversation(self, request, conversation_id):
+        return get_object_or_404(
+            Conversation,
+            id=conversation_id,
+            participants=request.user
+        )
+
+    def get_settings_data(self, conversation):
+        return {
+            "conversation_id": conversation.id,
+            "disappearing_messages": conversation.disappearing_messages,
+            "message_expiry": conversation.message_expiry
+        }
+
+    def get(self, request, conversation_id):
+        conversation = self.get_conversation(
+            request,
+            conversation_id
+        )
+
+        return Response(
+            self.get_settings_data(conversation),
+            status=status.HTTP_200_OK
+        )
+
+    @transaction.atomic
+    def patch(self, request, conversation_id):
+
+        if not request.data:
+            return Response(
+                {"error": "Provide at least one setting to update."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        conversation = get_object_or_404(
+            Conversation.objects.select_for_update(),
+            id=conversation_id,
+            participants=request.user
+        )
+
+        # Only group administrators and owners can update settings.
+
+        if conversation.is_group:
+            is_admin = (
+                conversation.owner_id == request.user.id
+                or conversation.admins.filter(
+                    id=request.user.id
+                ).exists()
+            )
+
+            if not is_admin:
+                return Response(
+                    {
+                        "error": (
+                            "Only group administrators can "
+                            "change disappearing-message settings."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        # Start with the existing settings.
+        # This allows partial updates.
+
+        enabled = conversation.disappearing_messages
+        expiry = conversation.message_expiry
+
+        # Validate disappearing_messages if provided.
+
+        if "disappearing_messages" in request.data:
+
+            enabled = request.data["disappearing_messages"]
+
+            if not isinstance(enabled, bool):
+                return Response(
+                    {
+                        "error": (
+                            "disappearing_messages must be "
+                            "a boolean."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        # Validate message_expiry if provided.
+
+        if "message_expiry" in request.data:
+
+            expiry = request.data["message_expiry"]
+
+            if (
+                not isinstance(expiry, str)
+                or expiry not in self.ALLOWED_EXPIRY_OPTIONS
+            ):
+                return Response(
+                    {
+                        "error": (
+                            "Invalid message expiry. Choose "
+                            "24_hours, 7_days, or 90_days."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        # Apply the validated settings.
+
+        conversation.disappearing_messages = enabled
+        conversation.message_expiry = expiry
+
+        conversation.save(
+            update_fields=[
+                "disappearing_messages",
+                "message_expiry",
+                "updated_at"
+            ]
+        )
+
+        return Response(
+            {
+                "message": "Disappearing-message settings updated.",
+                **self.get_settings_data(conversation)
+            },
+            status=status.HTTP_200_OK
+        )
+
 class ConversationArchiveView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -1070,7 +1204,8 @@ class MessageListCreateView(APIView):
                 message = serializer.save(
                     conversation=conversation,
                     sender=request.user,
-                    reply_to=reply_to_message
+                    reply_to=reply_to_message,
+                    expires_at=calculate_message_expiry(conversation)
                 )
 
                 mentions = sync_message_mentions(message)
@@ -1895,7 +2030,8 @@ class MessageForwadedView(APIView):
                 sender=request.user,
                 content=original_message.content,
                 forwarded_from=original_message,
-                forwarded_by=request.user
+                forwarded_by=request.user,
+                expires_at=calculate_message_expiry(destination)
             )
 
             destination.save(update_fields=["updated_at"])

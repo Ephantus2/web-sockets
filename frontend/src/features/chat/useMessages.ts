@@ -69,6 +69,12 @@ const  markMessageDeleted = useCallback((messageId: number) => {
     }: message))
 }, [])
 
+const removeExpiredMessage = useCallback((messageId: number) => {
+    setMessages((currentMessages) => currentMessages.filter(
+        (message) => message.id !== messageId
+    ))
+}, [])
+
 const updateMessageReactions = useCallback((messageId: number, reactions: MessageReaction[]) => {
     setMessages((currentMessages) => currentMessages.map((message) => message.id === messageId ? {
         ...message,
@@ -112,6 +118,7 @@ const updatePinnedMessage = useCallback((
     setMessages,
     updateMessage,
     markMessageDeleted,
+    removeExpiredMessage,
     updateMessageReactions,
     updatePinnedMessage,
     nextUrl,

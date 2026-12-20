@@ -22,6 +22,8 @@ from asgiref.sync import async_to_sync
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
+from datetime import timedelta
+
 
 User = get_user_model()
 
@@ -1314,6 +1316,57 @@ class ChatAPITests(TestCase):
             str(self.alice)
         )
 
+    def test_forwarded_message_uses_destination_expiry_settings(self):
+        original_message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Forward this message."
+        )
+
+        destination = Conversation.objects.create(
+            name="Disappearing Destination",
+            disappearing_messages = True,
+            message_expiry="90_days"
+        )
+
+        destination.participants.add(
+            self.bob,
+            self.charlie
+        )
+
+        self.client.force_authenticate(user=self.bob)
+
+        before_forwarding = timezone.now()
+
+        response = self.client.post(
+            f"/api/conversations/{self.conversation.id}/messages/{original_message.id}/forward/",
+            {
+                "destination_conversation_ids": [destination.id]
+            },
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        forwarded_message = Message.objects.get(
+            conversation=destination,
+            forwarded_from=original_message
+        )
+
+        self.assertIsNotNone(
+            forwarded_message.expires_at
+        )
+
+        self.assertGreater(
+            forwarded_message.expires_at,
+            before_forwarding + timedelta(days=89)
+        )
+
+        self.assertLess(
+            forwarded_message.expires_at,
+            before_forwarding + timedelta(days=91)
+        )
+
 
 
     def test_non_participant_cannot_forward_message(self):
@@ -1708,6 +1761,47 @@ class ChatAPITests(TestCase):
 
         self.assertEqual(reply.reply_to, original)
         self.assertEqual(reply.sender, self.alice)
+
+    def test_new_message_receives_disappearing_message_expiry(self):
+        self.conversation.disappearing_messages = True
+
+        self.conversation.message_expiry = "7_days"
+
+        self.conversation.save(
+            update_fields=[
+                "disappearing_messages",
+                "message_expiry"
+            ]
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        before_creation = timezone.now()
+
+        response = self.client.post(
+            f"/api/conversations/{self.conversation.id}/messages/",
+            {
+                "content": "This message should disappear."
+            },
+            format = "json"
+        )
+
+        self.assertEqual(response.status_code, 201)
+        message = Message.objects.get(
+            id=response.data["id"]
+        )
+
+        self.assertIsNotNone(message.expires_at)
+
+        self.assertGreater(
+            message.expires_at,
+            before_creation + timedelta(days=6)
+        )
+
+        self.assertLess(
+            message.expires_at,
+            before_creation + timedelta(days=8)
+        )
 
     def test_user_cannot_reply_to_message_in_another_conversation(self):
         other_conversation = Conversation.objects.create()

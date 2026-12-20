@@ -20,6 +20,7 @@ export interface Message {
     content: string;
     created_at: string;
     read_by: string[];
+    delivered_to: string[];
     is_edited: boolean;
     edited_at: string | null;
     is_deleted: boolean;

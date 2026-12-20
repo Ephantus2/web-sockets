@@ -10,6 +10,8 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.db import transaction
 
+from datetime import timedelta
+
 import secrets
 
 import uuid
@@ -28,6 +30,24 @@ class Conversation(models.Model):
         auto_now=True
     )
 
+    # Disappearing message settings
+
+    disappearing_messages = models.BooleanField(
+        default=False
+    )
+
+    message_expiry = models.CharField(
+        max_length=20,
+        choices=[
+            ("24_hours", "24 Hours"),
+            ("7_days", "7 Days"),
+            ("90_days", "90 Days")
+        ],
+        default="24_hours"
+    )
+
+
+
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -44,6 +64,30 @@ class Conversation(models.Model):
 
     def __str__(self):
         return self.name or f"Conversation {self.id}"
+
+def calculate_message_expiry(conversation):
+    """
+    Calculate the expiry timestamp for a new message.
+    Returns None when disappearing messages are disabled
+    """
+
+    if not conversation.disappearing_messages:
+        return None
+
+    expiry_durations = {
+        "24_hours": timedelta(hours=24),
+        "7_days": timedelta(days=7),
+        "90_days": timedelta(days=90)
+    }
+
+    duration = expiry_durations.get(
+        conversation.message_expiry
+    )
+
+    if duration is None:
+        return None
+
+    return timezone.now() + duration
 
 class ConversationMute(models.Model):
     user = models.ForeignKey(
@@ -102,6 +146,12 @@ class Message(models.Model):
     )
     created_at = models.DateTimeField(
         auto_now_add=True
+    )
+
+    expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True
     )
 
     is_edited = models.BooleanField(
@@ -991,3 +1041,36 @@ class GroupInvitation(models.Model):
             and not self.is_revoked
             and not self.has_reached_limit
         )
+
+class MessageDelivery(models.Model):
+    message = models.ForeignKey(
+        Message,
+        on_delete=models.CASCADE,
+        related_name="delivery_receipts"
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="message_deliveries"
+    )
+
+    delivered_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "user"],
+                name="unique_message_user_delivery"
+            )
+        ]
+
+        indexes = [
+            models.Index(
+                fields=["user", "message"],
+                name="chat_user_message_delivery_idx"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.user} received message {self.message_id}"

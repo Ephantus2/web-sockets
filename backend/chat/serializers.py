@@ -121,6 +121,7 @@ class MessageSerializer(serializers.ModelSerializer):
     )
     sender = serializers.StringRelatedField(read_only=True)
     read_by=serializers.SerializerMethodField()
+    delivered_to = serializers.SerializerMethodField()
     reactions = MessageReactionSerializer(
         many=True,
         read_only=True
@@ -213,6 +214,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "content",
             "created_at",
             "read_by",
+            "delivered_to",
             "is_edited",
             "edited_at",
             "is_deleted",
@@ -292,6 +294,13 @@ class MessageSerializer(serializers.ModelSerializer):
         return [
             receipt.user.username for receipt in obj.read_receipts.all()
         ]
+
+    def get_delivered_to(self, obj):
+        return [
+            receipt.user.username
+            for receipt in obj.delivery_receipts.all()
+        ]
+    
 
 class MessageEditHistorySerializer(serializers.ModelSerializer):
     edited_by = serializers.CharField(

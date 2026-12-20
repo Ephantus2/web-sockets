@@ -1,5 +1,6 @@
 from django.urls import path
 from .views import (
+    DisappearingMessageSettingsView,
     ArchivedConversationListView,
     ConversationArchiveView,
     ConversationListCreateView,
@@ -90,5 +91,6 @@ urlpatterns = [
     path("conversations/<int:conversation_id>/transfer-ownership/", GroupTransferOwnershipView.as_view(), name="group-transfer-ownership"),
     path("conversations/<int:conversation_id>/invitations/", GroupInvitationListCreateView.as_view(), name="group-invitation-list-create"),
     path("conversations/<int:conversation_id>/invitations/<int:invitation_id>/", GroupInvitationDetailView.as_view(), name="group-invitation-detail"),
-    path("invitations/<str:token>/accept/", GroupInvitationAcceptView.as_view(), name="group-invitation-accept")
+    path("invitations/<str:token>/accept/", GroupInvitationAcceptView.as_view(), name="group-invitation-accept"),
+    path("conversations/<int:conversation_id>/disappearing-settings/", DisappearingMessageSettingsView.as_view(), name="disappearing-messages-settings"),
 ]

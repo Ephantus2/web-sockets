@@ -1,3 +1,4 @@
+from email import message
 import json
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
@@ -5,7 +6,7 @@ from channels.db import database_sync_to_async
 from django.contrib.auth.models import AnonymousUser
 from django.shortcuts import get_object_or_404
 
-from .models import Conversation, Message, MessageRead
+from .models import Conversation, Message, MessageRead, MessageDelivery, calculate_message_expiry
 from .serializers import MessageSerializer
 from django.utils import timezone
 
@@ -201,7 +202,8 @@ def save_message(
                 sender=user,
                 content=content,
                 reply_to=reply_to_message,
-                client_message_id=client_message_id
+                client_message_id=client_message_id,
+                expires_at=calculate_message_expiry(conversation)
             )
 
             # Extract and save group mentions in the same transaction
@@ -322,6 +324,7 @@ def mark_messages_as_read(conversation_id, user):
 
     message_ids = list(
         unread_messages.values_list("id", flat=True)
+
     )
 
     read_records = [
@@ -329,6 +332,7 @@ def mark_messages_as_read(conversation_id, user):
             message_id=message_id,
             user=user
         )
+
         for message_id in message_ids
     ]
 
@@ -337,7 +341,109 @@ def mark_messages_as_read(conversation_id, user):
         ignore_conflicts=True
     )
 
+    # Every read message must also have a delivery receipt.
+    # Include previously read messages that might not have
+    # received delivery records before this feature
+
+    read_message_ids = MessageRead.objects.filter(
+        user=user,
+        message__conversation_id=conversation_id
+    ).exclude(
+        message__delivery_receipts__user=user
+    ).values_list(
+        "message_id",
+        flat=True
+    )
+
+    MessageDelivery.objects.bulk_create(
+        [
+            MessageDelivery(
+                message_id=message_id,
+                user=user
+            )
+            for message_id in read_message_ids
+        ],
+        ignore_conflicts=True
+    )
+
     return message_ids
+
+@database_sync_to_async
+def mark_messages_as_delivered(
+    conversation_id,
+    user,
+    message_ids
+):
+    # Only acknowledge valid messages belongong to this conversation.
+
+    messages = Message.objects.filter(
+        conversation_id=conversation_id,
+        id__in=message_ids,
+        is_deleted=False
+    ).exclude(
+        sender=user
+    ).exclude(
+        deleted_for=user
+    ).values(
+        "id",
+        "sender_id"
+    )
+
+    valid_messages = list(messages)
+
+    valid_message_ids = [
+        message["id"]
+        for message in valid_messages
+    ]
+
+    if not valid_message_ids:
+        return {}
+
+    # Find acknowledgements that already exists.
+
+    existing_ids = set(
+        MessageDelivery.objects.filter(
+            user=user,
+            message_id__in=valid_message_ids
+        ).values_list(
+            "message_id",
+            flat=True
+        )
+    )
+
+    # Only create records for newly acknowledged messages.
+
+    new_messages = [
+        message
+        for message in valid_messages
+        if message["id"] not in existing_ids
+    ]
+
+    MessageDelivery.objects.bulk_create(
+        [
+            MessageDelivery(
+                message_id=message["id"],
+                user=user
+            )
+            for message in new_messages
+        ],
+        ignore_conflicts=True
+    )
+
+    # Group message IDs by their original sender.
+    # This allows us to notify only the relevant sender.
+
+    sender_receipts = {}
+
+    for message in new_messages:
+        sender_id = message["sender_id"]
+
+        sender_receipts.setdefault(
+            sender_id,
+            []
+        ).append(message["id"])
+
+    return sender_receipts
 
 @database_sync_to_async
 def get_unread_message_count(conversation_id, user):
@@ -560,6 +666,60 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
         if message_type == "read":
             await self.mark_as_read()
+            return
+
+        if message_type == "delivered":
+            message_ids = data.get("message_ids")
+
+            if (
+                not isinstance(message_ids, list)
+                or not message_ids
+                or len(message_ids) > 100
+                or any(
+                    not isinstance(message_id, int)
+                    or isinstance(message_id, bool)
+                    or message_id <= 0
+                    for message_id in message_ids
+                )
+            ):
+                await self.send(text_data=json.dumps({
+                    "type": "error",
+                    "message": "Invalid delivery acknowledgement."
+                }))
+
+                return
+
+            # Confirm membership again before processing acknowledgement.
+            is_member = await is_conversation_participant(
+                self.conversation_id,
+                self.user
+            )
+
+            if not is_member:
+                await self.close(code=4403)
+                return
+
+            sender_receipts = await mark_messages_as_delivered(
+                self.conversation_id,
+                self.user,
+                list(set(message_ids))
+            )
+
+            # Notify each original sender separately.
+
+            for sender_id, delivered_ids in sender_receipts.items():
+                await self.channel_layer.group_send(
+                    self.room_group_name,
+                    {
+                        "type": "message_delivered",
+                        "sender_id": sender_id,
+                        "user": str(self.user),
+                        "conversation_id": self.conversation_id,
+                        "message_ids": delivered_ids,
+                        "count": len(delivered_ids)
+                    }
+                )
+
             return
 
         if message_type == "typing":
@@ -795,6 +955,15 @@ class ChatConsumer(AsyncWebsocketConsumer):
             })
         )
 
+    async def message_expired(self, event):
+        await self.send(
+            text_data= json.dumps({
+                "type": "message_expired",
+                "message_id": event["message_id"],
+                "conversation_id": self.conversation_id
+            })
+        )
+
     async def reaction_updated(self, event):
         await self.send(
             text_data=json.dumps({
@@ -887,6 +1056,22 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 "message_ids": event["message_ids"],
                 "count": event["count"],
                 "unread_count": event["unread_count"]
+            })
+        )
+
+    async def message_delivered(self, event):
+        # Only the original sender should receive this event.
+
+        if self.user.id != event["sender_id"]:
+            return
+
+        await self.send(
+            text_data=json.dumps({
+                "type": "message_delivered",
+                "user": event["user"],
+                "conversation_id": event["conversation_id"],
+                "message_ids": event["message_ids"],
+                "count": event["count"]
             })
         )
 

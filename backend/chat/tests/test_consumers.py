@@ -11,10 +11,13 @@ from django.test import TransactionTestCase, override_settings
 
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from chat.models import Conversation, Message, MessageMention
+from chat.models import Conversation, Message, MessageMention, MessageDelivery, MessageRead
 from config.asgi import application
 from chat.rate_limit import RateLimitBackendUnavailable
 from notifications.models import NotificationOutbox
+from django.utils import timezone
+
+from chat.tasks import broadcast_expired_messages
 
 User = get_user_model()
 
@@ -883,7 +886,163 @@ class ChatConsumerTests(TransactionTestCase):
             reply_to_id=original_message_id,
             sender=self.alice
         ).exists()
-    
+
+
+    @patch("chat.consumers.dispatch_pending_notification_outbox.delay")
+    @patch("chat.consumers.check_message_rate_limit", new_callable=AsyncMock)
+
+    def test_websocket_message_receives_disappearing_expiry(
+        self,
+        mock_rate_limit,
+        mock_notification_task
+    ):
+        from datetime import timedelta
+
+        mock_rate_limit.return_value = (True, 0)
+
+        self.conversation.disappearing_messages = True
+
+        self.conversation.message_expiry = "7_days"
+
+        self.conversation.save(
+            update_fields=[
+                "disappearing_messages", "message_expiry"
+            ]
+        )
+
+        token = self.get_token(self.alice)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers = [
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        before_creation = timezone.now()
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected: {close_code}"
+            )
+
+            await communicator.receive_json_from()
+
+            await communicator.send_json_to({
+                "type": "message",
+                "message": "This WebSocket message should expire.",
+                "client_message_id": "disappearing-ws-message-123"
+            })
+
+            response = await communicator.receive_json_from()
+
+            self.assertEqual(
+                response["type"],
+                "chat_message"
+            )
+
+            message_id = response["message"]["id"]
+
+            await communicator.disconnect()
+
+            return message_id
+
+        message_id = async_to_sync(run_test)()
+
+        message = Message.objects.get(id=message_id)
+
+        self.assertIsNotNone(message.expires_at)
+
+        self.assertGreater(
+            message.expires_at,
+            before_creation + timedelta(days=6)
+        )
+
+        self.assertLess(
+            message.expires_at,
+            before_creation + timedelta(days=8)
+        )
+
+        mock_notification_task.assert_called_once()
+
+
+    def test_connected_user_receives_expired_message_event(self):
+        from asgiref.sync import sync_to_async
+
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="This message is about to expire."
+        )
+
+        token = self.get_token(self.alice)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers = [
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            # STEP 1: Connect the user.
+
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected: {close_code}"
+            )
+
+            # Consume connection_established.
+
+            await communicator.receive_json_from()
+
+            # STEP 2: Broadcast the expiry evnt
+            # Run the synchronous function safely
+            # outside the current asynchronous event loop.
+
+            await sync_to_async(
+                broadcast_expired_messages,
+                thread_sensitive=True
+            )([
+                (self.conversation.id, message.id)
+            ])
+
+            # STEP 3: Receive the event through the consumer
+
+            event = await communicator.receive_json_from()
+
+            self.assertEqual(
+                event["type"],
+                "message_expired"
+            )
+
+            self.assertEqual(
+                int(event["message_id"]),
+                message.id
+            )
+
+            self.assertEqual(
+                int(event["conversation_id"]),
+                self.conversation.id
+            )
+
+            # STEP 4: disconnect.
+
+            await communicator.disconnect()
+
+        async_to_sync(run_test)()
+
+
+
+
+
 
     @patch("chat.consumers.dispatch_pending_notification_outbox.delay")
     def test_user_can_send_reply_through_websocket(self, mock_notification_task):
@@ -1088,3 +1247,328 @@ class ChatConsumerTests(TransactionTestCase):
             await communicator.disconnect()
 
         async_to_sync(run_test)()
+
+    def test_valid_delivery_acknowledgement_creates_delivery_receipt(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Hello Bob",
+        )
+
+        token = self.get_token(self.bob)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers=[
+                b"origin",b"http://testserver"
+            ]
+        )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected: {close_code}"
+            )
+
+            await communicator.receive_json_from()
+
+            await communicator.send_json_to({
+                "type": "delivered",
+                "message_ids": [message.id]
+            })
+
+            await communicator.disconnect()
+
+            async_to_sync(run_test)()
+
+            self.assertTrue(
+                MessageDelivery.objects.filter(
+                    message=message,
+                    user=self.bob,
+                ).exists()
+            )
+
+    def test_duplicate_delivery_acknowledgement_is_idempotent(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="A message to acknowledge twice."
+        )
+
+        token = self.get_token(self.bob)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers=[
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected: {close_code}"
+            )
+
+            await communicator.receive_json_from()
+
+            acknowledgement = {
+                "type": "delivered",
+                "message_ids": [message.id],
+            }
+
+            await communicator.send_json_to(acknowledgement)
+
+            await communicator.send_json_to(acknowledgement)
+
+            await communicator.disconnect()
+
+        async_to_sync(run_test)()
+        self.assertEqual(
+            MessageDelivery.objects.filter(
+                message=message,
+                user=self.bob
+            ).count(),
+            1,
+        )
+
+    def test_invalid_delivery_acknowledgements_are_rejected(self):
+        invalid_payloads = [
+            [],
+            [0],
+            [-1],
+            [True],
+            ["invalid"],
+            [None],
+            list(range(1, 102))
+        ] 
+
+        token = self.get_token(self.bob)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers=[
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected: {close_code}"
+            )
+
+            await communicator.receive_json_from()
+
+            for message_ids in invalid_payloads:
+                await communicator.send_json_to({
+                    "type": "delivered",
+                    "message_ids": message_ids,
+                })
+
+                response = await communicator.receive_json_from()
+
+                self.assertEqual(
+                    response["type"],
+                    "error"
+                )
+
+                self.assertEqual(
+                    response["message"],
+                    "Invalid delivery acknowledgement."
+                )
+
+            await communicator.disconnect()
+
+        async_to_sync(run_test)()
+
+        self.assertEqual(
+            MessageDelivery.objects.filter(
+                user=self.bob
+            ).count(),
+            0,
+        )
+
+    def test_own_messages_are_not_marked_as_delivered(self):
+        message = Message.objects.create(
+            conversation = self.conversation,
+            sender=self.bob,
+            content="My own message",
+        )
+
+        token = self.get_token(self.bob)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers = [
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected: {close_code}"
+            )
+
+            await communicator.receive_json_from()
+
+            await communicator.send_json_to({
+                "type": "delivered",
+                "message_ids": [message.id]
+            })
+
+            await communicator.disconnect()
+
+        async_to_sync(run_test)()
+
+        self.assertFalse(
+            MessageDelivery.objects.filter(
+                message=message,
+                user=self.bob,
+            ).exists()
+        )
+
+    def test_delivery_receipt_is_forwarded_only_to_message_sender(self):
+        message = Message.objects.create(
+            conversation = self.conversation,
+            sender = self.alice,
+            content="Delivery receipt forwarding test",
+        )
+
+        alice_token = self.get_token(self.alice)
+
+        bob_token = self.get_token(self.bob)
+
+        alice_communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={alice_token}",
+            headers=[
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        bob_communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={bob_token}",
+            headers = [
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            alice_connected, alice_code = (
+                await alice_communicator.connect()
+            )
+
+            self.assertTrue(
+                alice_connected,
+                f"Alice connection rejected: {alice_code}"
+
+            )
+
+            bob_connected, bob_code = (
+                await bob_communicator.connect()
+            )
+
+            self.assertTrue(
+                bob_connected,
+                f"Bob connection rejected: {bob_code}"
+            )
+
+            await alice_communicator.receive_json_from()
+
+            await bob_communicator.receive_json_from()
+
+            await bob_communicator.send_json_to({
+                "type": "delivered",
+                "message_ids": [message.id],
+            })
+
+            receipt = await alice_communicator.receive_json_from()
+
+            self.assertEqual(
+                receipt["type"],
+                "message_delivered"
+            )
+
+            self.assertEqual(
+                receipt["message_ids"],
+                [message.id]
+            )
+
+            self.assertEqual(
+                receipt["user"],
+                self.bob.username,
+            )
+
+            await bob_communicator.receive_nothing(
+                timeout=0.2
+            )
+
+            await bob_communicator.disconnect()
+
+        async_to_sync(run_test)()
+
+    def test_read_acknowledgement_also_creates_delivery_receipt(self):
+        message = Message.objects.create(
+            conversation=self.conversation,
+            sender=self.alice,
+            content="Read acknowledgement test"
+        )
+
+        token = self.get_token(self.bob)
+
+        communicator = WebsocketCommunicator(
+            application,
+            f"/ws/chat/{self.conversation.id}/?token={token}",
+            headers=[
+                (b"origin", b"http://testserver")
+            ]
+        )
+
+        async def run_test():
+            connected, close_code = await communicator.connect()
+
+            self.assertTrue(
+                connected,
+                f"Connection rejected: {close_code}"
+            )
+
+            await communicator.receive_json_from()
+
+            await communicator.send_json_to(
+                {
+                    "type": "read"
+                }
+            )
+
+            await communicator.disconnect()
+
+        async_to_sync(run_test)()
+        self.assertTrue(
+            MessageRead.objects.filter(
+                message=message,
+                user=self.bob
+            ).exists()
+        )
+
+        self.assertTrue(
+            MessageDelivery.objects.filter(
+                message=message,
+                user=self.bob
+            ).exists()
+        )
+

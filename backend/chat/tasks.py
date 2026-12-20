@@ -7,7 +7,7 @@ from django.utils import timezone
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 
-from .models import ScheduledMessage, Message, Story
+from .models import ScheduledMessage, Message, Story, calculate_message_expiry
 from .serializers import MessageSerializer
 
 from notifications.models import NotificationOutbox
@@ -121,6 +121,7 @@ def deliver_due_scheduled_messages(batch_size=50):
                 ),
                 defaults={
                     "content": scheduled.content,
+                    "expires_at": calculate_message_expiry(conversation)
                 },
             )
 
@@ -250,3 +251,82 @@ def delete_expired_stories(batch_size=100):
         "deleted": deleted_count,
         "failed": failed_count
     }
+
+def broadcast_expired_messages(expired_messages):
+    """
+    Notify connected users that expired messages have been deleted.
+    """
+
+    channel_layer = get_channel_layer()
+
+    if channel_layer is None:
+        return
+
+    for conversation_id, message_id in expired_messages:
+        try:
+            async_to_sync(channel_layer.group_send)(
+                f"chat_{conversation_id}",
+                {
+                    "type": "message_expired",
+                    "message_id": message_id,
+                }
+            )
+
+        except Exception:
+            logger.exception(
+                "Failed to broadcast expiry of message %s"
+                "in conversation %s",
+                message_id,
+                conversation_id
+            )
+
+@shared_task
+def delete_expired_messages(batch_size=500):
+    """
+    Delete expired messages in batches and notify connected users.
+    """
+
+    now = timezone.now()
+
+    with transaction.atomic():
+        expired_messages = list(
+            Message.objects.select_for_update(
+                skip_locked=True
+            )
+            .filter(
+                expires_at__lte=now
+            )
+            .order_by(
+                "expires_at",
+                "id"
+            )
+            .values_list(
+                "conversation_id",
+                "id"
+            )[:batch_size]
+        )
+
+        if not expired_messages:
+            return 0
+
+        message_ids = [
+            message_id
+            for conversation_id, message_id in expired_messages
+        ]
+
+        Message.objects.filter(
+            id__in=message_ids
+        ).delete()
+
+        transaction.on_commit(
+            lambda: broadcast_expired_messages(
+                expired_messages
+            )
+        )
+
+    logger.info(
+        "Deleted %s expired messages.",
+        len(expired_messages)
+    )
+
+    return len(expired_messages)

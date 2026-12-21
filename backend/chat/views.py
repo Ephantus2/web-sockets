@@ -1167,7 +1167,52 @@ class MessageListCreateView(APIView):
                     {"error": "Cannot reply to a deleted message."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
-        serializer = MessageSerializer(data=request.data, context={"request": request})
+        uploaded_files = request.FILES.getlist("files")
+
+        if len(uploaded_files) > 5:
+            return Response(
+                {"error": "You can upload a maximum of 5 files at once"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        validated_files = []
+
+        for uploaded_file in uploaded_files:
+            if uploaded_file.size > 10 * 1024 * 1024:
+                return Response(
+                    {"error": f"{uploaded_file.name} exceeds the 10 MB limit."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            normalized_content_type = (
+                uploaded_file.content_type
+                .split(";", 1)[0]
+                .strip()
+                .lower()
+            )
+
+            if normalized_content_type not in MessageAttachmentUploadView.ALLOWED_TYPES:
+                return Response(
+                    {"error": f"{uploaded_file.name} has an unsupported file type."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if not validate_attachment_content(uploaded_file):
+                return Response(
+                    {
+                        "error": f"{uploaded_file.name} does not match its file type."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            validated_files.append(
+                (uploaded_file, normalized_content_type)
+            )
+
+        serializer = MessageSerializer(
+            data=request.data,
+            context={"request": request}
+        )
 
         if serializer.is_valid():
 
@@ -1207,6 +1252,21 @@ class MessageListCreateView(APIView):
                     reply_to=reply_to_message,
                     expires_at=calculate_message_expiry(conversation)
                 )
+
+                # Save uploaded attachments with the message.
+
+                for uploaded_file, normalized_content_type in validated_files:
+                    safe_filename = sanitize_attachment_filename(
+                        uploaded_file.name
+                    )
+
+                    MessageAttachment.objects.create(
+                        message=message,
+                        file=uploaded_file,
+                        original_filename=safe_filename,
+                        content_type=normalized_content_type,
+                        file_size=uploaded_file.size
+                    )
 
                 mentions = sync_message_mentions(message)
 
@@ -2156,6 +2216,13 @@ class BookmarkedMessagesView(APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 def validate_attachment_content(uploaded_file):
+    content_type = (
+        uploaded_file.content_type
+        .split(";", 1)[0]
+        .strip()
+        .lower()
+    )
+    
     file_header = uploaded_file.read(16)
     uploaded_file.seek(0)
 
@@ -2211,6 +2278,16 @@ def validate_attachment_content(uploaded_file):
 
         finally:
             uploaded_file.seek(0)
+
+    # WebM audio container signature (EBML)
+
+    if content_type == "audio/webm":
+        return file_header.startswith(b"\x1a\x45\xdf\xa3")
+
+    # MP4/M4A container signature.
+
+    if content_type == "audio/mp4":
+        return file_header[4:8] == b"ftyp"
         
     uploaded_file.seek(0)
     return False
@@ -2788,6 +2865,8 @@ class MessageAttachmentUploadView(APIView):
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "text/plain",
+        "audio/webm",
+        "audio/mp4",
     }
 
 
@@ -2833,7 +2912,14 @@ class MessageAttachmentUploadView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
                 )
 
-            if uploaded_file.content_type not in self.ALLOWED_TYPES:
+            normalized_content_type = (
+                uploaded_file.content_type
+                .split(";", 1)[0]
+                .strip()
+                .lower()
+            )
+
+            if normalized_content_type not in self.ALLOWED_TYPES:
                 return Response(
                     {
                         "error": f"{uploaded_file.name} has an unsupported file type."
@@ -2860,7 +2946,7 @@ class MessageAttachmentUploadView(APIView):
                 message=message,
                 file=uploaded_file,
                 original_filename=safe_filename,
-                content_type = uploaded_file.content_type,
+                content_type = normalized_content_type,
                 file_size=uploaded_file.size
             )
 

@@ -22,9 +22,57 @@ export const messageService = {
 
     // send a message through the Rest API
 
-    async sendMessage(conversationId: number, content: string, replyTo: number | null = null, storyReplyTo: number | null = null): Promise<Message> {
-        const response = await api.post<Message>(`/api/conversations/${conversationId}/messages/`, { content, reply_to: replyTo, story_reply_to: storyReplyTo})
-        return response.data;
+    async sendMessage(
+        conversationId: number,
+        content: string,
+        replyTo: number | null = null,
+        storyReplyTo: number | null,
+        files: File[] = []
+    ): Promise<Message> {
+
+        // Preserve the existing JSON request for ordinary messages.
+        if (files.length === 0) {
+            const response = await api.post<Message> (
+                `/api/conversations/${conversationId}/messages/`,
+                {
+                    content,
+                    reply_to: replyTo,
+                    story_reply_to: storyReplyTo
+                }
+            )
+
+            return response.data
+        }
+
+        // Use multipart/form-data when attachments are included.
+
+        const formData = new FormData();
+
+        formData.append("content", content);
+
+        if (replyTo !== null ) {
+            formData.append("reply_to", String(replyTo))
+        }
+
+        if (storyReplyTo !== null) {
+            formData.append("story_reply_to", String(storyReplyTo))
+        }
+
+        files.forEach((file) => {
+            formData.append("files", file)
+        })
+
+        const response = await api.post<Message>(
+            `/api/conversations/${conversationId}/messages/`,
+            formData,
+            {
+                headers: {
+                    "Content-Type": undefined
+                }
+            }
+        )
+
+        return response.data
     },
 
     // search messages in a conversation 

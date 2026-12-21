@@ -56,6 +56,8 @@ import { conversationMuteService } from "./conversationMuteService";
 
 import { conversationService } from "../conversations/conversationService";
 
+import VoiceMessagePlayer from "./VoiceMessagePlayer";
+
 import {
   disappearingMessageService,
   type DisappearingMessageSettings,
@@ -669,36 +671,34 @@ const MessagePanel = ({
   // send messages through the websocket
 
   const handleSendMessage = async (content: string, files: File[]) => {
-    // keep the existing Websocket flow for text-only messages.
-
-    if (files.length === 0) {
-      await sendMessage(content, replyingTo?.id ?? null);
-
-      return;
-    }
-
     try {
-      // First, create the message through the REST API.
+      // Keep Websocket messaging for ordinary text messages.
 
-      const createdMessage = await messageService.sendMessage(
+      if (files.length === 0) {
+        await sendMessage(content, replyingTo?.id ?? null);
+        return
+      }
+
+      // Send the message and attachments together through REST.
+
+      await messageService.sendMessage(
         conversationId,
         content,
         replyingTo?.id ?? null,
+        null,
+        files
       );
 
-      // Then upload the selected files using the new created message ID
+      // Refresh to display the message with its attachments.
 
-      await messageService.uploadAttachments(createdMessage.id, files);
+      await refreshMessages()
 
-      // Reload messages so the uploaded attachments are included.
-
-      await refreshMessages();
-
-      setReplyingTo(null);
+      setReplyingTo(null)
     } catch (error) {
-      console.error("Failed to send message with attachments:", error);
+      console.error("Failed to send message:", error);
+      throw error;
     }
-  };
+  }
 
   const handleEditMessage = async (messageId: number) => {
     const content = editContent.trim();
@@ -2047,6 +2047,11 @@ const MessagePanel = ({
                           message.attachments.length > 0 && (
                             <div className="mt-2 space-y-2">
                               {message.attachments.map((attachment) => {
+                                const isAudio = [
+                                  "audio/webm",
+                                  "audio/mp4"
+                                ].includes(attachment.content_type);
+
                                 const isImage = [
                                   "image/jpeg",
                                   "image/png",
@@ -2070,6 +2075,18 @@ const MessagePanel = ({
                                           )
                                         ? "text-green-400 bg-green-500/10"
                                         : "text-slate-400 bg-slate-500/10";
+
+                                if (isAudio) {
+                                  return (
+                                    <div key={attachment.id}>
+                                      <VoiceMessagePlayer
+                                      attachmentId={attachment.id}
+                                      filename={attachment.original_filename}
+                                       />
+
+                                    </div>
+                                  )
+                                }
 
                                 if (isImage) {
                                   return (

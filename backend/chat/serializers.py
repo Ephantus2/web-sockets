@@ -264,9 +264,17 @@ class MessageSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         content = attrs.get("content", "")
+
         attachments = self.initial_data.get("attachments", [])
 
-        if not content.strip() and not attachments:
+        request = self.context.get("request")
+
+        uploaded_files = (
+            request.FILES.getlist("files")
+            if request else []
+        )
+
+        if not content.strip() and not attachments and not uploaded_files:
             raise serializers.ValidationError({
                 "content": "A message must contain text or an attachment."
             })

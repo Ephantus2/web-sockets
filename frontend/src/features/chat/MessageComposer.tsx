@@ -3,6 +3,7 @@ import { Send, Paperclip, X, CalendarClock } from "lucide-react";
 import linkPreviewService, {
   type LinkMetadata,
 } from "../../services/linkPreviewService";
+import VoiceMessageRecorder from "./VoiceMessageRecorder";
 
 interface ComposerServerError {
   type: "error";
@@ -592,6 +593,9 @@ function MessageComposer({
       >
         <Paperclip size={20} />
       </button>
+
+      <VoiceMessageRecorder onSend={(file) => onSend("", [file])} 
+      disabled = {disabled || sending || selectedFiles.length > 0} />
       <div>
         <input
          ref={messageInputRef}

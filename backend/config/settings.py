@@ -332,7 +332,7 @@ CELERY_BEAT_SCHEDULE = {
     },
 
     "delete-expired-messages-every-minute": {
-        "task": "chat.tasks.deleted_expired_messages",
+        "task": "chat.tasks.delete_expired_messages",
         "schedule": 60.0,
         "args": (500,),
     }

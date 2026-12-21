@@ -2314,6 +2314,105 @@ class ChatAPITests(TestCase):
 
         self.assertEqual(MessageAttachment.objects.filter(message=message).count(), 0)
 
+    def test_user_can_upload_webm_voice_message(self):
+        message = Message.objects.create(
+            conversation = self.conversation,
+            sender=self.alice,
+            content=""
+        )
+
+        # EBML header identifies a WebM container.
+
+        audio_content = b"\x1a\x45\xdf\xa3" + b"\x00" * 100
+
+        uploaded_file = SimpleUploadedFile(
+            "voice-message.webm",
+            audio_content,
+            content_type="audio/webm;codecs=opus"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {"files": uploaded_file},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        attachment = MessageAttachment.objects.get(message=message)
+
+        self.assertEqual(attachment.content_type, "audio/webm")
+
+        self.assertEqual(attachment.file_size, len(audio_content))
+
+    def test_user_can_upload_mp4_voice_message(self):
+        message = Message.objects.create(
+                conversation=self.conversation,
+                sender=self.alice,
+                content=""
+            )
+
+        # MP4 file type box.
+
+        audio_content = (
+            b"\x00\x00\x00\x18ftypM4A "
+            + b"\x00" * 100
+        )
+
+        uploaded_file = SimpleUploadedFile(
+            "voice-message.m4a",
+            audio_content,
+            content_type="audio/mp4"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {"files": uploaded_file},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        attachment = MessageAttachment.objects.get(message=message)
+
+        self.assertEqual(
+            attachment.file_size, len(audio_content)
+        )
+
+    def test_upload_rejects_invalid_audio_signature(self):
+        message = Message.objects.create(
+                conversation=self.conversation,
+                sender=self.alice,
+                content=""
+            )
+
+        uploaded_file = SimpleUploadedFile(
+            "fake-audio.webm",
+            b"This is not a valid WebM file",
+            content_type="audio/webm"
+        )
+
+        self.client.force_authenticate(user=self.alice)
+
+        response = self.client.post(
+            f"/api/messages/{message.id}/attachments/",
+            {"files": uploaded_file},
+            format="multipart"
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.assertEqual(
+            MessageAttachment.objects.filter(message=message).count(),
+            0
+        )
+
+
+
     def test_upload_rejects_more_than_5_files(self):
         message = Message.objects.create(
             conversation=self.conversation,

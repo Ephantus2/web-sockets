@@ -16,7 +16,6 @@ import { PresenceProvider } from "./context/PresenceContext";
 import PresenceSettingsPage from "./features/presence/presenceSettingsPage";
 
 import InvitationAcceptPage from "./features/conversations/InvitationAcceptPage";
-
 function AppRoutes() {
     const { isAuthenticated, user } = useAuth();
     const location = useLocation();

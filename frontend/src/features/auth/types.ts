@@ -3,6 +3,15 @@ export interface LoginCredentials {
     password: string;
 }
 
+export interface RegistrationCredentials {
+    username: string;
+    email: string;
+    first_name: string;
+    last_name: string;
+    password: string;
+    password_confirm: string;
+}
+
 export interface AuthTokens {
     access: string;
     refresh: string;
@@ -15,3 +24,6 @@ export interface CurrentUser {
     is_staff: boolean;
 }
 
+export interface RegistrationResponse extends AuthTokens {
+    user: CurrentUser
+}

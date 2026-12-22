@@ -23,6 +23,11 @@ export interface UserSearchResult {
     display_name: string;
 }
 
+export interface StartConversationResponse {
+    conversation: Conversation;
+    created: boolean;
+}
+
 export const conversationService = {
     async getConversations(): Promise<Conversation[]>{
         const response = await api.get<Conversation[]>("/api/conversation/")
@@ -155,12 +160,21 @@ export const conversationService = {
     },
 
     async searchUsers(query: string): Promise<UserSearchResult[]> {
-        const response = await api.get<UserSearchResult[]>(
+        const response = await api.get<{results: UserSearchResult[]}>(
             "/api/accounts/users/",
             {
                 params: {search: query}
             }
         )
+
+        return response.data.results;
+    },
+
+    async startPrivateConversation(userId: number): Promise<StartConversationResponse>{
+        const response = await api.post<StartConversationResponse>(
+            "/api/conversations/start/",
+            {user_id: userId}
+        );
 
         return response.data;
     }

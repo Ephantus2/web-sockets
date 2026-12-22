@@ -17,6 +17,9 @@ from chat.models import Conversation
 from .models import UserPresence, UserBlock
 from .presence import connection_key, redis_client
 
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework_simplejwt.tokens import RefreshToken
+from .serializers import RegisterSerializer
 User = get_user_model()
 
 class AdminBootstrapView(APIView):
@@ -83,6 +86,36 @@ class AdminBootstrapView(APIView):
             {"message": "Administrator created successfully."},
             status=status.HTTP_201_CREATED
         )
+
+class RegisterView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "registration"
+
+    def post(self, request):
+        serializer = RegisterSerializer(data=request.data)
+
+        serializer.is_valid(raise_exception=True)
+
+        user = serializer.save()
+
+        refresh = RefreshToken.for_user(user)
+
+        return Response(
+            {
+                "access": str(refresh.access_token),
+                "refresh": str(refresh),
+                "user": {
+                    "id": user.id,
+                    "username": user.username,
+                    "email": user.email,
+                    "is_staff": user.is_staff,
+                }
+            },
+            status=status.HTTP_201_CREATED
+        )
+    
 
 class CurrentUserView(APIView):
     permission_classes = [IsAuthenticated]

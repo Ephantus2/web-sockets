@@ -219,6 +219,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
     "link_preview": "10/minute",
     "translation": "10/minute",
+    "registration": "5/hour",
 },
 }
 

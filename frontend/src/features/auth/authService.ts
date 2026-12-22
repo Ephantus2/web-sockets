@@ -1,9 +1,20 @@
 import api from "../../api/client"
-import type { LoginCredentials, AuthTokens, CurrentUser } from "./types"
+import type { LoginCredentials, RegistrationResponse, RegistrationCredentials, AuthTokens, CurrentUser } from "./types"
 
 export const authService = {
     async login(credentials: LoginCredentials): Promise<AuthTokens> {
         const response = await api.post<AuthTokens>("/api/token/", credentials);
+        return response.data
+    },
+
+    async register(
+        credentials: RegistrationCredentials
+    ): Promise<RegistrationResponse> {
+        const response = await api.post<RegistrationResponse>(
+            "/api/accounts/register/",
+            credentials
+        );
+
         return response.data
     },
 

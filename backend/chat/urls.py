@@ -45,6 +45,7 @@ from .views import (
     GroupInvitationListCreateView,
     GroupInvitationDetailView,
     GroupInvitationAcceptView,
+    StartPrivateConversationView,
 )
 
 urlpatterns = [
@@ -93,4 +94,5 @@ urlpatterns = [
     path("conversations/<int:conversation_id>/invitations/<int:invitation_id>/", GroupInvitationDetailView.as_view(), name="group-invitation-detail"),
     path("invitations/<str:token>/accept/", GroupInvitationAcceptView.as_view(), name="group-invitation-accept"),
     path("conversations/<int:conversation_id>/disappearing-settings/", DisappearingMessageSettingsView.as_view(), name="disappearing-messages-settings"),
+    path("conversations/start/", StartPrivateConversationView.as_view(), name="start-private-conversation")
 ]

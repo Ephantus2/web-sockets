@@ -224,6 +224,131 @@ class ConversationListCreateView(APIView):
             status=status.HTTP_400_BAD_REQUEST
         )
 
+class StartPrivateConversationView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request):
+        user_id = request.data.get("user_id")
+
+        # Validate the supplied user ID.
+
+        try:
+            user_id = int(user_id)
+
+            if user_id <= 0:
+                raise ValueError
+
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "A valid positive user_id is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if user_id == request.user.id:
+            return Response(
+                {"error": "You cannot start a conversation with yourself."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # lock both user records in a consistent order.
+        # This helps prevent simultaneous duplicates.
+
+        locked_users = list(
+            User.objects.select_for_update()
+            .filter(id__in=[request.user.id, user_id])
+            .order_by("id")
+        )
+
+        if len(locked_users) != 2:
+            return Response(
+                {"error": "User not found."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        other_user = next(
+            user for user in locked_users
+            if user.id == user_id
+        )
+
+        # Respect blocking in either direction.
+
+        if UserBlock.objects.filter(
+            Q(blocker=request.user, blocked=other_user)
+            | Q(blocker=other_user, blocked=request.user)
+        ).exists():
+            return Response(
+                {
+                    "error": (
+                        "You cannot start a private conversation "
+                        "with this user."
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Look for an existing private conversation
+        # containing exactly these two participants.
+
+        conversation = (
+            Conversation.objects.filter(
+                is_group=False,
+                participants=request.user
+            )
+            .filter(
+                participants=other_user
+            )
+            .annotate(
+                participant_count=Count("participants", distinct=True)
+
+            )
+            .filter(participant_count = 2)
+            .first()
+        )
+
+        if conversation:
+            # Restore the conversation if the requester archived if.
+
+            ConversationArchive.objects.filter(
+                user=request.user,
+                conversation=conversation
+            ).delete()
+
+            return Response(
+                {
+                    "conversation":
+                    ConversationSerializer(
+                        conversation
+                    ).data,
+                    "created": False
+                },
+                status=status.HTTP_200_OK
+            )
+
+        # No existing private conversation: create one.
+
+        conversation = Conversation.objects.create(
+            owner=request.user,
+            is_group=False
+        )
+
+        conversation.participants.add(
+            request.user,
+            other_user
+        )
+
+        return Response(
+            {
+                "conversation":
+                ConversationSerializer(
+                    conversation
+                ).data,
+                "created": True
+            },
+            status=status.HTTP_201_CREATED
+        )
+            
+
 class ConversationDetailView(APIView):
     permission_classes = [IsAuthenticated]
 

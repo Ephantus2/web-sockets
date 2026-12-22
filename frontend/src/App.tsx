@@ -16,6 +16,7 @@ import { PresenceProvider } from "./context/PresenceContext";
 import PresenceSettingsPage from "./features/presence/presenceSettingsPage";
 
 import InvitationAcceptPage from "./features/conversations/InvitationAcceptPage";
+import RegisterPage from "./features/auth/RegisterPage";
 function AppRoutes() {
     const { isAuthenticated, user } = useAuth();
     const location = useLocation();
@@ -56,7 +57,13 @@ function AppRoutes() {
                     path="/settings/privacy"
                     element={<PresenceSettingsPage />}
                 />
+                
             </Route>
+
+            <Route
+                    path="/register"
+                    element={ isAuthenticated ? <Navigate to="/dashboard" replace /> : <RegisterPage />}
+                />
 
             <Route
                 path="/"

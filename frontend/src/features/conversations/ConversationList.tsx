@@ -4,11 +4,18 @@ import {
   Users,
   Archive,
   RotateCcw,
+  Plus,
+  Search,
+  X,
+  MessageSquare
 } from "lucide-react";
 import { conversationService } from "./conversationService";
 import { useCallback, useEffect, useState } from "react";
 import type { UnreadConversation, Conversation } from "./types";
 import { usePresence } from "../../context/PresenceContext";
+
+import type { UserSearchResult } from "./conversationService";
+import { useAuth } from "../../context/AuthContext";
 
 interface ConversationListProps {
   selectedConversationId: number | null;
@@ -17,7 +24,7 @@ interface ConversationListProps {
   conversations: Conversation[];
   loading: boolean;
   error: string | null;
-  refreshConversations: () => void;
+  refreshConversations: () => Promise<void>;
 }
 
 function formatLastSeen(value: string): string {
@@ -50,6 +57,59 @@ const ConversationList = ({
     Conversation[]
   >([]);
   const [loadingArchived, setLoadingArchived] = useState(false);
+
+  const { user } = useAuth();
+
+  const[showNewChat, setShowNewChat] = useState(false)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [searchResults, setSearchResults] = useState<UserSearchResult[]>([])
+  const [searching, setSearching] = useState(false)
+  const [startingUserId, setStartingUserId] = useState<number | null>(null)
+  const [searchError, setSearchError] = useState("")
+  const [startError, setStartError] = useState("")
+
+
+  useEffect(() => {
+    const query = searchQuery.trim()
+
+    if (query.length < 2) {
+      setSearchResults([])
+      setSearchError("")
+      setSearching(false)
+      return
+    }
+
+    let cancelled = false;
+
+    const timer = setTimeout(async () => {
+      try {
+        setSearching(true)
+        setSearchError("")
+
+        const results = await conversationService.searchUsers(query);
+
+        if (!cancelled) {
+          setSearchResults(results)
+        }
+      } catch (error) {
+        console.error("Unable to search users. Please try again.")
+
+        if (!cancelled) {
+          setSearchResults([])
+          setSearchError("Unable to search users. Please try again.")
+        }
+      } finally {
+        if (!cancelled) {
+          setSearching(false)
+        }
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer)
+    }
+  }, [searchQuery]);
 
   const fetchUnreadCounts = useCallback(async () => {
     try {
@@ -87,6 +147,36 @@ const ConversationList = ({
     }
   };
 
+  const handleStartConversation = async (selectedUser: UserSearchResult) => {
+    try {
+      setStartingUserId(selectedUser.id);
+      setStartError("");
+
+      const response = await conversationService.startPrivateConversation(
+        selectedUser.id
+      );
+
+      // Load the conversation in to the sidebar before selecting it.
+
+      await refreshConversations()
+
+      setShowNewChat(false)
+      setSearchQuery("")
+      setSearchResults([])
+
+      onSelectConversation(response.conversation.id);
+
+    } catch (error) {
+      console.error("Failed to start conversation:", error);
+
+      setStartError(
+        "Unable to start this conversation. The user may have blocked you, or the request may have failed."
+      )
+    } finally {
+      setStartingUserId(null)
+    }
+  }
+
   useEffect(() => {
     if (showArchived) {
       fetchArchivedConversations();
@@ -111,6 +201,20 @@ const ConversationList = ({
           <h2 className="text-xl font-bold text-white">Messages</h2>
           <p className="mt-1 text-xs text-slate-400">Your conversations</p>
         </div>
+
+        <button
+        type="button"
+        onClick={() => {
+          setShowNewChat(true)
+          setStartError("")
+        }}
+
+        className="inline-flex items-center gap-2 rounded-lg bg-blue-600
+        px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-500"
+        >
+          <Plus size={16} />
+          <span>New Chat</span>
+        </button>
 
         <button
           onClick={refreshConversations}
@@ -206,7 +310,10 @@ const ConversationList = ({
 
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold text-white">
-                      {conversation.name || `Conversation ${conversation.id}`}
+                      {conversation.is_group ? conversation.name || `Group ${conversation.id}` : 
+                       conversation.participant_details.find(
+                        (participant) => participant.id !== user?.id
+                       )?. display_name || `Conversation ${conversation.id}`}
                     </p>
 
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -268,6 +375,118 @@ const ConversationList = ({
           })}
         </div>
       </div>
+      {showNewChat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md overfow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
+            <div className="flex items-center justify-center justify-between border-b border-slate-700 px-5 py-4">
+              <div>
+              <h2 className="text-lg font-semibold text-white">
+                New conversation
+              </h2>
+              <p className="text-sm text-slate-400">
+                search for someone to start chatting with.
+              </p>
+              </div>
+
+              <button
+              type="button"
+              onClick={() => {
+                setShowNewChat(false)
+                setSearchQuery("")
+                setSearchResults([])
+                setStartError("")
+              }}
+
+              className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800
+              hover:text-white"
+              aria-label="Close new conversation"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="p-5">
+              <div className="relative">
+                <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input 
+                type="text"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="Search by username or name..."
+                autoFocus
+                className="w-full rounded-xl border border-slate-700 bg-slate-800 py-3
+                pl-10 pr-4 text-sm text-white outline-none transition placeholder:text-slate-500 focus:border-blue-500"
+                 />
+              </div>
+
+              {startError && (
+                <p className="mt-3 rounded-lg bg-red-500/10 p-3 text-sm text-red-400">
+                  {startError}
+                </p>
+              )}
+
+              <div className="mt-4 max-h-80 space-y-2 overflow-y-auto">
+                {searchQuery.trim().length < 2 && (
+                  <div className="py-8 text-center text-sm text-slate-400">
+                    Enter at least 2 characters to search for users.
+                  </div>
+                )}
+
+                {searching && (
+                  <div className="py-8 text-center text-sm text-slate-400">
+                    Searching users...
+                  </div>
+                )}
+
+                {searchError && (
+                  <div className="py-6 text-center text-sm text-red-400">
+                    {searchError}
+                  </div>
+                )}
+
+                {!searching && !searchError && searchQuery.trim().length >= 2 && searchResults.length === 0 && (
+                  <div className="py-8 text-center text-sm text-slate-400">
+                    No users found.
+                  </div>
+                )}
+
+                {searchResults.map((result) => (
+                  <div
+                  key={result.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border
+                  border-slate-800 p-3 transition hover:bg-slate-800/70"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center
+                      rounded-full bg-blue-600/20 text-blue-400">
+                        <MessageCircle size={19} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-white">
+                          {result.display_name}
+                        </p>
+                        <p className="truncate text-xs text-slate-400">
+                          @{result.username}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                    type="button" 
+                    disabled={startingUserId !== null}
+                    onClick={() => handleStartConversation(result)}
+                    className="inline-flex shrink-o items-center gap-2 rounded-lg bg-blue-600 px-3
+                    py-2 text-xs font-medium text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:-opacity-50"
+                    >
+                      <MessageSquare size={14} />
+                      {startingUserId === result.id ? "Opening..." : "Message"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

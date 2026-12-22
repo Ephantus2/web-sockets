@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { LockKeyhole, User, Eye, EyeOff } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate, useLocation, Link } from "react-router-dom";
 
 const LoginPage = () => {
     const [username, setUsername] = useState("");
@@ -33,7 +33,6 @@ const LoginPage = () => {
             navigate(returnTo, {replace: true})
         } catch (err){
             console.error(err);
-            setError("Login error");
             setError("Invalid username or password.")
         } finally {
             setLoading(false);
@@ -110,6 +109,16 @@ const LoginPage = () => {
                     {loading ? "Signing in..." : "Sign in"}
                 </button>
             </form>
+
+            <p className="mt-6 text-center text-sm text-slate-400">
+                Don't have an account?{" "}
+                <Link
+                to="/register"
+                className="font-semibold text-blue-400 hover:text-blue-300"
+                >
+                    Create account
+                </Link>
+            </p>
 
         </div>
 
